@@ -2,6 +2,7 @@
   "root": "D:/QQChatCache",
   "account": "YOUR_QQ",
   "qq_data_dir": "C:/Users/YOUR_NAME/Documents/Tencent Files",
+  "qq_exe": "C:/Program Files/Tencent/QQNT/QQ.exe",
   "index_days": 30,
   "decrypt": [
     "nt_msg.db",
@@ -9,7 +10,17 @@
     "profile_info.db"
   ],
   "class_groups": [],
+  "class_group_names": {},
+  "glossary_autoupdate": true,
+  "include_c2c": false,
+  "clean_plain_after_build": false,
+  "crawler": {
+    "bridge_port": 48920,
+    "batch_size": 30,
+    "request_delay_ms": 1000,
+    "max_retry": 3
+  },
   "group_aliases": {},
   "media_cache_dir": "",
-  "_note": "root=数据根目录；account=QQ号；qq_data_dir=QQ 数据目录（装 QQ 时改成非默认盘的话必须填，留空=文档\\Tencent Files）；index_days=滚动索引天数；decrypt=需要解密的库文件名；class_groups=班群号（总结会格外详细）；group_aliases=群名缩写到全称的映射（供 --ask 解析群名）；media_cache_dir=图片缓存目录（留空=root/media）"
+  "_note": "root=数据根目录；account=QQ号；qq_data_dir=QQ 数据目录（留空=文档\\Tencent Files）；qq_exe=QQ主程序路径（初始化向导探测/写入用）；index_days=滚动索引天数；decrypt=需要解密的库文件名；class_groups=班群号（总结会格外详细）；class_group_names=班群号到名称的映射（兼容保留）；glossary_autoupdate=关键词库自动更新开关（兼容保留）；include_c2c=是否同时索引私聊消息（默认false，独立表物理隔离）；clean_plain_after_build=构建索引后是否自动清理data/plain明文库副本（默认false）；crawler=缺口漫游爬虫与桥接配置；group_aliases=群名缩写到全称的映射（供 --ask 解析群名）；media_cache_dir=图片缓存目录（留空=root/media）"
 }
