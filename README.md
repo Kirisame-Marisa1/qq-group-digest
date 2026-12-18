@@ -117,7 +117,7 @@ python scripts/ntqq_report.py --list-groups
 # 班群模式：重点速览在前 + 逐群不限篇幅
 python scripts/ntqq_report.py --class-mode --days 7
 
-# 图片：本机已落盘的直接用，缺的按 md5 从 CDN 取
+# 图片：默认按 md5 走多媒体 CDN 取原图，失败回退本机 Pic / 旧 gchat（--prefer-local 可先查本机）
 python scripts/ntqq_media.py --groups <群号,群号> --days 30 --workers 4
 
 # 直接问一句话（自动解析时间 + 群名 + 关键词，IDF 加权打分）

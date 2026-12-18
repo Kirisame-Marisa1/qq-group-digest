@@ -64,11 +64,11 @@ DEFAULT_CONFIG = {
     "root": "",                       # 空 = 用 _default_root()（Windows: D:/QQChatCache）
     "account": "",
     "qq_data_dir": "",                # QQ 数据目录；空 = %USERPROFILE%\Documents\Tencent Files
-    "qq_exe": "C:/Program Files/Tencent/QQNT/QQ.exe",
     "index_days": 30,
     "decrypt": ["nt_msg.db", "group_info.db", "profile_info.db"],
     "class_groups": [],
-    "glossary_autoupdate": True,
+    "group_aliases": {},              # 群名缩写 -> 全称（供 --ask 解析群名）
+    "media_cache_dir": "",            # 图片缓存目录；空 = <root>/media
 }
 
 
