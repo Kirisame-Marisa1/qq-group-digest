@@ -4,13 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "qq-group-digest"
-version = "0.2.0"
+version = "1.7.0-beta.2"
 description = "把 QQ 群聊与私聊变成可检索、可统计、可总结的本地资料库（全程本地、只读、不登录）"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "cryptography>=41.0.0",
+    "pydantic>=2.0.0",
+    "Pillow>=10.0.0",
 ]
 keywords = ["qq", "ntqq", "sqlcipher", "sqlite", "digest", "fts5", "ai-skill"]
 classifiers = [
@@ -24,6 +26,18 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.0.0",
+    "customtkinter>=5.2.0",
+    "psutil>=5.9.0",
+]
+gui = [
+    "customtkinter>=5.2.0",
+    "psutil>=5.9.0",
+]
+
 [project.scripts]
 ntqq-init = "ntqq_init:main"
 ntqq-build = "ntqq_build:main"
@@ -33,23 +47,41 @@ ntqq-decrypt = "ntqq_decrypt:main"
 ntqq-media = "ntqq_media:main"
 ntqq-glossary = "ntqq_glossary:main"
 ntqq-group-state = "ntqq_group_state:main"
-ntqq-gap = "ntqq_gap:main"
-ntqq-crawler = "ntqq_crawler:main"
+ntqq-slice = "ntqq_slice:main"
+ntqq-gui = "gui.app:main"
 
 [tool.setuptools]
-package-dir = {"" = "scripts"}
+include-package-data = true
+package-dir = {"" = "scripts", "gui" = "gui"}
+packages = ["gui"]
 py-modules = [
+    "gui_app",
     "ntqq_core",
+    "ntqq_crypto",
+    "ntqq_db",
     "ntqq_init",
     "ntqq_build",
     "ntqq_report",
+    "ntqq_html",
     "ntqq_key",
     "ntqq_decrypt",
+    "ntqq_slice",
     "ntqq_media",
     "ntqq_glossary",
     "ntqq_group_state",
-    "ntqq_gap",
-    "ntqq_crawler",
+    "ntqq_snapshot",
+    "ntqq_parser",
+    "ntqq_vision_filter",
+    "ntqq_normalizer",
+    "ntqq_segmenter",
+    "ntqq_summary_tree",
+    "ntqq_report_schema",
+    "ntqq_links",
+    "ntqq_action_items",
+    "ntqq_ocr",
+    "ntqq_social",
+    "ntqq_wrapped",
+    "ntqq_obsidian",
 ]
 
 [tool.pytest.ini_options]

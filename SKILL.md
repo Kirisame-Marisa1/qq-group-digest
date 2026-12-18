@@ -47,7 +47,7 @@ compatibility: {}
 
 **所有新增产物都放这里，不要写到桌面或别处。** 明文库可随时整目录删除，下次自动重建。
 
-Python 3.10+，只需 `cryptography`（`pip install cryptography`）；Protobuf 解码为内置 wire 解码器，无需安装 `protobuf`。**不要装 jieba**（本工具不依赖分词库）。
+Python 3.10+，核心依赖 `cryptography`、`pydantic`、`Pillow`（`pip install cryptography pydantic Pillow` 或 `pip install -e .`）；桌面 GUI 另装 `pip install -e ".[gui]"`（`customtkinter`、`psutil`），开发测试另装 `.[dev]`。Protobuf 解码为内置 wire 解码器，无需安装 `protobuf`；**不要装 jieba**（本工具不依赖分词库）。
 
 ## 2. 标准流程
 
@@ -61,7 +61,7 @@ python 'scripts\ntqq_init.py'
 python 'scripts\ntqq_build.py' --days 30
 ```
 
-出报告（**加 --out 写到 output\，再用 read 分段读**）：
+出报告（**加 --out 写到 output\，默认同时生成同名 `.html` 交互式可视化简报；再用 read 分段读 `.md`**）：
 
 ```powershell
 python 'scripts\ntqq_report.py' --active --hours 6 --brief --max-msgs 40 --out '<root>\output\_tmp.md'
@@ -69,6 +69,12 @@ python 'scripts\ntqq_report.py' --class-mode --days 7 --out '...'
 python 'scripts\ntqq_report.py' --group <群号> --days 2 --out '...'
 python 'scripts\ntqq_report.py' --search <关键词> --days 7 --out '...'
 python 'scripts\ntqq_report.py' --search '关键词A 关键词B' --days 7 --out '...'
+python 'scripts\ntqq_report.py' --group <群号> --days 7 --structured --out '...'
+python 'scripts\ntqq_report.py' --group <群号> --days 7 --links --actions --out '...'
+python 'scripts\ntqq_report.py' --group <群号> --days 7 --export obsidian --obsidian-vault 'D:\MyVault'
+python 'scripts\ntqq_report.py' --group <群号> --days 30 --social
+python 'scripts\ntqq_report.py' --group <群号> --days 365 --wrapped --html '<root>\output\wrapped.html'
+python 'scripts\ntqq_media.py' --groups all --days 30 --ocr
 python 'scripts\ntqq_report.py' --list-groups
 ```
 
@@ -168,6 +174,46 @@ python 'scripts\ntqq_report.py' --group <群> --days 7 --anonymize --out '...'
     python 'scripts\ntqq_build.py' --days 30 --clean-plain
     ```
 - **分级日志（`logs\qq-digest.log` 与 `--verbose`）**：控制台默认仅打印 `INFO+` 摘要，完整 `DEBUG+` 诊断信息按日滚动写入 `<root>\logs\qq-digest.log`（保留 7 天）；排查异常时可传 `--verbose` 在终端实时查看调试日志。
+
+### 2.6 交互式 HTML 可视化简报与 Claude 沉浸阅读视窗
+
+- **零依赖本地离线 HTML 可视化简报（`ntqq_html.py`）**：传 `--out <path>.md` 时默认同名生成 `<path>.html`（支持 `--html <path>.html` 自定义，传 `--no-html` 可关闭），支持四种视图切换：
+  - **✨ Claude 风格视窗（Claude Artifact View）**：基于 Anthropic 品牌色彩与排版美学（暖象牙白 `#FAF9F5`、赤陶珊瑚色 `#D97757`、板岩蓝 `#6A9BCC`、灰绿 `#788C5D` 与经典衬线标题），采用双栏 Artifacts 布局。左侧导航轨提供群聊切换、议题直达与群友画像，右侧画布呈现时段话题叙事、对话气泡流、高光金句与完整阅读体验。
+  - **🍱 Bento 交互看板**：顶部 5 宫格指标卡、重点通知雷达、24 小时活跃分布图、时段话题聚类卡片与可展开 QQ 原生聊天气泡抽屉。
+  - **📰 纸上日报视图**：双栏报纸排版，适合晨间速读与打印导出 PDF。
+  - **📄 Markdown 原文视图**：支持一键复制完整 Markdown 原文。
+- **Claude 美学 GUI 客户端与内置阅读视窗（`gui_app.py`）**：
+  - 界面全面重构为 Anthropic 暖色极简设计体系（暖象牙白底色、赤陶珊瑚色核心操作按钮、圆角卡片与精巧边框）。
+  - 原生内置独立阅读视窗 **`📖 Claude 风格阅读视窗`**（`ClaudeReaderWindow`），左侧群列表导航 + 实时搜索，右侧沉浸速读画布，支持一键在浏览器中全屏查看与一键复制 Markdown。
+
+### 2.5 缺口体检（L1a）与按 seq 主动补缺口（L1b 自建加载器）
+
+当用户要求「不能漏数据」「补一下缺的聊天记录」或体检发现活跃群覆盖率存在大段缺口时，走 `tools\` + `injector\` 自建加载器链路（**不依赖 NapCat 运行时或 LiteLoader 框架，不监听任何端口，跑完自动恢复官方纯净 QQ**）：
+
+```powershell
+# 1) L1a 缺口体检（只读 index.db）
+python 'tools\gap_audit.py' --days 30 --top 18
+python 'tools\coverage_check.py' --days 30 --top 25
+
+# 2) L1b 生成合并扫描段后的缺口表（自动过滤 <5 的服务端跳号噪声、合并邻近碎片、自动估算预算）
+python 'tools\gap_plan.py' --days 30
+#    产出：injector\out\fill-plan.json
+
+# 3) 一键独立加载器注入取回（备份 6 文件 SHA256 -> 注入 selfloader.mjs -> 按 seq 翻页拉取 -> 拆解复检 -> 重启官方 QQ）
+powershell -ExecutionPolicy Bypass -File 'injector\run_selfloader.ps1'
+
+# 4) 收尾三步（或直接跑 tools\refill_finish.ps1）：重建索引 -> 合并兜底副本 -> 验收覆盖率 -> 安全清理副本
+python 'scripts\ntqq_build.py' --window 30d --source stream
+python 'tools\import_filled.py'
+python 'tools\coverage_check.py' --days 30 --top 25
+python 'tools\purge_filled.py'
+```
+
+**关键机制（已固化在 `injector\selfloader.mjs` 与 `tools\` 中）**：
+- **`session.init` 4 参契约**：顺序为「先 `quickLoginWithUin` 登录拿 `uin/uid`，后调 `session.init(siCfg, new Qae(), new Hae(), otel)`」（三类共 12 个固定回调方法名，详见 `docs\SELFLOADER-SESSION-INIT.md`）。
+- **左端起手 + 真实游标翻页**：从每个扫描段最左端起调 `getMsgsBySeqAndCount(peer, cursor, count, false, true)`，`count` 在 `[320, 799]` 随机、间隔在 `2~9s` 随机，每次取回后按 `cursor = max(msgSeq) + 1` 推进。
+- **双保险落盘 + 子区间过滤**：除 QQ 内核自己写回 `nt_msg.db` 外，`selfloader.mjs` 按 `gap_plan.py` 附带的 `holes` 缺口子区间过滤写出 `filled-messages.jsonl`，再由 `import_filled.py` 用确定性负整数主键 `-(group * 10^9 + seq)` 幂等并入 `index.db`。
+- **用完即删**：`purge_filled.py` 先校验「副本 ⊆ 索引」，确认无任何独占记录后才删除副本文件。
 
 ## 3. QQ 要不要开着？
 

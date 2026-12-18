@@ -63,9 +63,11 @@
 需要：Windows + 本机 QQ（NTQQ 版本）+ Python 3.10+。
 
 ```bash
-pip install cryptography
-# 或者直接按 pyproject.toml 安装命令行入口：
-pip install -e .
+pip install cryptography pydantic Pillow
+# 若需使用桌面 GUI 客户端：
+pip install -e ".[gui]"
+# 或者安装完整开发环境（含 pytest 与 GUI）：
+pip install -e ".[dev,gui]"
 ```
 
 把仓库放到任意位置，推荐使用**一键初始化向导**自动发现本机 QQ 号与安装路径：
@@ -128,8 +130,9 @@ python scripts/ntqq_build.py --days 30 --clean-plain      # 构建完成后自�
 python scripts/ntqq_build.py --watch --interval 300
 
 # 多群速览 / 单群详述 / 关键词检索（支持 FTS5 多词检索） / 群列表
-python scripts/ntqq_report.py --active --hours 6 --brief
-python scripts/ntqq_report.py --group <群号或群名片段> --days 7
+# 注：传入 --out foo.md 时默认同时生成同名交互式可视化简报 foo.html（Bento 看板 + 纸上日报 + 对话气泡；加 --no-html 可关闭）
+python scripts/ntqq_report.py --active --hours 6 --brief --out ../output/digest.md
+python scripts/ntqq_report.py --group <群号或群名片段> --days 7 --html ../output/group.html
 python scripts/ntqq_report.py --search <关键词> --days 30
 python scripts/ntqq_report.py --search "关键词A 关键词B" --days 30
 python scripts/ntqq_report.py --list-groups
@@ -142,6 +145,23 @@ python scripts/ntqq_report.py --c2c --list-groups
 
 # 班群模式：重点速览在前 + 逐群不限篇幅
 python scripts/ntqq_report.py --class-mode --days 7
+
+# 📦 资源合辑与待办决议雷达（自动抽取外链/文档与 @某人/截止时间任务）
+python scripts/ntqq_report.py --group <群号> --days 7 --links --actions
+
+# 📷 本地 WinRT 零依赖 OCR 识图（建立图片全文索引并在 --search 中联动图片文字）
+python scripts/ntqq_media.py --groups all --days 30 --ocr
+python scripts/ntqq_report.py --search "课程表" --days 30
+
+# 📓 Obsidian 第二大脑导出（标准 Frontmatter + Callouts + 双链 [[...]] + chat-qq 气泡）
+python scripts/ntqq_report.py --group <群号> --days 7 --export obsidian --obsidian-vault D:/MyObsidianVault
+
+# 🕸️ 群聊社交互动网络分析 & ✨ 群聊时光机回忆录 (Chat Wrapped)
+python scripts/ntqq_report.py --group <群号> --days 30 --social
+python scripts/ntqq_report.py --group <群号> --days 365 --wrapped --html ../output/wrapped.html
+
+# 可溯源结构化报告（4 大标准化板块：热点话题 Top N、重要资源归档、金句高光、活跃度微画像 + 精确 [Ref: #seq] 锚点）
+python scripts/ntqq_report.py --group <群号> --days 7 --structured --out ../output/digest_structured.md
 
 # 图片：默认按 md5 走多媒体 CDN 取原图，失败回退本机 Pic / 旧 gchat（--prefer-local 可先查本机）
 python scripts/ntqq_media.py --groups <群号,群号> --days 30 --workers 4
@@ -168,10 +188,14 @@ python scripts/ntqq_group_state.py --list
 python scripts/ntqq_group_state.py --list --in-group
 python scripts/ntqq_group_state.py --left <群号或群名片段>    # 手工补记一个已退的群
 
-# 缺口检测与漫游补全（可选扩展：填补离线断层与历史未漫游消息）
-python scripts/ntqq_gap.py --days 30                # 扫描 seq 断层与头部缺失
-python extension/install_bridge.py --install        # 安装 LiteLoaderQQNT 桥接插件
-python scripts/ntqq_crawler.py                      # 执行自适应流控拉取并直接入库
+# 可选：缺口体检与按 seq 补缺口（L1a 只读体检；L1b 自建加载器仅在用户显式执行时临时拉取缺口并恢复官方 QQ）
+python tools/gap_audit.py --days 30 --top 18                                  # 体检静默窗口、逐日总量与 seq 覆盖率
+python tools/gap_plan.py --days 30                                            # 生成合并扫描段后的缺口表 injector/out/fill-plan.json
+powershell -ExecutionPolicy Bypass -File injector/run_selfloader.ps1          # 可选独立加载器注入取回 + SHA256 复检 + 恢复官方 QQ
+python scripts/ntqq_build.py --window 30d --source stream                     # 按需流式解密重建索引
+python tools/import_filled.py                                                 # 合并 filled-messages.jsonl 兜底副本入库
+python tools/coverage_check.py --days 30 --top 25                             # 四口径覆盖率验收（大段缺口归零即 100%）
+python tools/purge_filled.py                                                  # 校验「副本 ⊆ 索引」后清理副本
 ```
 
 ---
@@ -202,7 +226,23 @@ python scripts/ntqq_crawler.py                      # 执行自适应流控拉�
   退群后回归 / 群改名**。首次只建基线；若一次扫描读到的群数掉了一半以上，判为库没读出来，
   **挂起退群判定**，避免批量误报
 
+### 生态与智能分析层（新升级）
+- **群内资源与外链归集（`ntqq_links.py`）**：智能抽取 URL、GitHub 仓库、技术文章、影音视频、网盘与在线文档，自动清洗跟踪参数（`utm_*`, `spm_*`），统计分享频次与推荐人。
+- **待办与决议雷达（`ntqq_action_items.py`）**：规则与启发式识别 `@某人`、截止时间（DDL）、任务动词与会议/公告决议，过滤日常闲聊误报，支持 `--actions`。
+- **Windows 原生 OCR 本地识图检索（`ntqq_ocr.py`）**：零依赖调用 WinRT `Windows.Media.Ocr`，离线识别图片文字存入 `media_ocr` 表，`--search` 联动搜索图片内容。
+- **Obsidian 个人知识库导出（`ntqq_obsidian.py`）**：支持 `--export obsidian`，输出规范 YAML 元数据、Callout 重点卡片、双向链接 `[[...]]` 与 `obsidian-chat-view-qq` 原生气泡代码块。
+- **社交互动拓扑与群聊时光机（`ntqq_social.py` / `ntqq_wrapped.py`）**：计算 `@` 互动、引用回复与轮转对话；生成年度/阶段 Chat Wrapped 回忆录与独立 HTML 故事卡片。
+
 ### 报告层
+- **零依赖交互式 HTML 可视化简报（`ntqq_html.py`）**：传 `--out <path>.md`（或 `--html <path>.html`）时自动同目录生成纯本地离线单文件 `.html` 可视化简报（GUI 亦支持一键打开），内置五种精美视图一键切换：
+  - **✨ Claude 风格视窗（Claude Artifact View）**：基于 Anthropic 品牌色彩与排版美学（暖象牙白 `#FAF9F5`、赤陶珊瑚色 `#D97757`、板岩蓝 `#6A9BCC`、灰绿 `#788C5D` 与经典衬线标题），采用双栏 Artifacts 布局。左侧导航轨提供群聊切换、议题直达与群友画像，右侧画布呈现时段话题叙事、对话气泡流、高光金句与完整阅读体验。
+  - **🌸 莫奈纸雕视图（Maison des Mots Art Direction）**：基于 BaxterL/maison-des-mots 法式洛可可纸雕与手账拼贴美学（奶白 `#FBF9F4`、墨蓝 `#1E2748`、银蓝 `#BFC8E0`、雾蓝 `#DCE2F1` 与藕粉 `#E8C9D0`），模切白边 + 1px 细墨蓝线纸质感、四角花角、复古公报报头（Gazette Masthead）、右缘模切书签导航（01 重点信笺、02 各群信札、03 名册档案、04 晨昏时序）、和纸胶带、章节信札与火漆印章盖印交互。
+  - **🍱 Bento 交互看板**：顶部 5 宫格指标卡、📌 重点雷达（`@全体` / 通知 / 班群 / 转发）、多群标签筛选与实时搜索、24 小时活跃柱状图、**时段话题自动聚类卡片 + 可展开原生 QQ 聊天气泡**、高光金句卡片、以及**群友画像榜**（自动打标 `👑 榜一担当` / `🌙 深夜夜猫子` / `📢 情报转发员` / `📝 长文输出王` / `💬 接梗互动王` / `🎯 话题焦点`）
+  - **📰 纸上日报视图**：双栏报纸排版风格，适合晨间速读与打印导出 PDF
+  - **📄 Markdown 原文视图**：支持一键复制完整 Markdown 原文
+- **Claude & 莫奈双美学 GUI 客户端与内置阅读视窗（`gui_app.py`）**：
+  - 界面全面重构为 Anthropic 暖色极简设计体系（暖象牙白底色、赤陶珊瑚色核心操作按钮、圆角卡片与精巧边框）
+  - 新增 **`📖 Claude 视窗` 与 `🌸 莫奈纸雕视窗`**：桌面端原生内置独立阅读窗口（`ClaudeReaderWindow`），支持在 Claude 暖调与莫奈法式纸雕风格间一键实时切换，左侧群列表导航 + 实时搜索，右侧沉浸速读画布，支持一键在浏览器中打开对应沉浸视图（`?view=monet` / `?view=claude`）与一键复制 Markdown。
 - 逐日 / 逐时分布、参与人数、活跃时长、消息类型构成
 - 关键词提取（n-gram，无需分词库）、发言榜、被 @ 榜
 - 与上一个等长窗口的趋势对比
@@ -237,11 +277,11 @@ python scripts/ntqq_crawler.py                      # 执行自适应流控拉�
 
 ## 给 AI Agent 用
 
-仓库里的 [SKILL.md](SKILL.md) 是一份可直接放进 Agent 技能目录的说明，
+仓库里的 [SKILL.md](.agents/skills/qq-group-digest/SKILL.md) 是一份可直接放进 Agent 技能目录的说明，
 定义了铁律（必须声明数据截止时间、取不到就明说、图片必须报覆盖率）、
 标准流程、输出格式、以及 QQ 版本升级后如何重新解析私有表结构。
 
-把它放到你的技能目录（例如 DSH 的 `~/.dsh/skills/qq-group-digest/SKILL.md`），
+把它放到你的技能目录（例如 `~/.agents/skills/qq-group-digest/SKILL.md`），
 Agent 就能在你说「总结一下 XX 群最近一周」时自动跑通全流程。
 
 ---

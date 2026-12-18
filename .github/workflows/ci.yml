@@ -1,0 +1,75 @@
+name: CI & PR Quality Gate
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+jobs:
+  test:
+    name: Test & Privacy Audit (Python ${{ matrix.python-version }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+        cache: 'pip'
+
+    - name: Set up Node.js (for HTML JS syntax tests)
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+
+    - name: Install dependencies
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev,gui]"
+
+    - name: Privacy Guard Check
+      run: |
+        python -c "
+        import os, re, sys
+        user_path_pattern = re.compile(r'C:(?:\\\\|/)Users(?:\\\\|/)(?!Public|runneradmin|Default|All Users|YOUR_NAME)[a-zA-Z0-9_\-]+', re.IGNORECASE)
+        leaks = []
+        exts = ('.py', '.pyw', '.ps1', '.js', '.mjs', '.html', '.json', '.spec', '.md', '.yml', '.yaml', '.toml')
+        for root, dirs, files in os.walk('.'):
+            dirs[:] = [d for d in dirs if d not in ['.git', 'build', 'build_tmp', 'dist', '__pycache__', '.pytest_cache', '.agents', 'release_pkg']]
+            for f in files:
+                if f.endswith(exts):
+                    path = os.path.join(root, f)
+                    if os.path.basename(path) in ('config.json', 'smoke_result.txt'):
+                        continue  # local gitignored file
+                    try:
+                        with open(path, 'r', encoding='utf-8', errors='ignore') as fp:
+                            for lno, line in enumerate(fp, 1):
+                                if user_path_pattern.search(line):
+                                    leaks.append(f'{path}:{lno}: contains hardcoded local user path')
+                    except Exception:
+                        pass
+        if leaks:
+            print('Privacy Guard: Detected sensitive local paths:')
+            for leak in leaks:
+                print('  - ' + leak)
+            sys.exit(1)
+        print('Privacy Guard: All files clean and free of private identifiers.')
+        "
+
+    - name: Static Audits & Compile Check
+      run: |
+        python -m compileall -q scripts gui tools tests
+        python tools/audit_outbound.py
+        python tools/audit_qq_untouched.py --static
+
+    - name: Run Test Suite
+      run: |
+        pytest -v

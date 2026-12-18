@@ -10,18 +10,18 @@
 |---|---|---|---|
 | `root` | string | `""`（空值：Windows 为 `D:/QQChatCache`，Linux/macOS 为 `~/.qqchatcache`） | 数据根目录，所有产物（`data/`、`keys/`、`media/`、`knowledge/`、`output/`、`run/`、`logs/`）都放在它下面。在 `ntqq_core` 模块 import 时求值，修改后需重开进程才生效。 |
 | `account` | string | `""` | QQ 号。用于拼 `<qq_data_dir>/<account>/nt_qq/...` 路径、定位 `nt_data/Pic` 图片缓存；`ntqq_key.py` 的 `db_dir()` 也优先用这里的 `account`，为空时才回退命令行 `--qq`。 |
-| `qq_data_dir` | string | `""`（空值：`%USERPROFILE%\Documents\Tencent Files`） | QQ 数据目录。QQ 安装/数据目录不在默认盘时必填；`ntqq_core.qq_data_dir()` 每次调用时读取，默认值会展开 `%USERPROFILE%`，自定义路径支持 `~` 展开。 |
+| `qq_data_dir` | string | `""`（空值：`%USERPROFILE%\Documents\Tencent Files`） | QQ 数据目录。QQ 安装/数据目录不在默认盘时必填；`ntqq_core.qq_data_dir()` 每次调用时读取，默认值会展开 `%USERPROFILE%`，自定义路径支持 `~` 展开。兼容 GUI 的旧键 `account_root`（`qq_data_dir` 优先）。 |
 | `qq_exe` | string | `"C:/Program Files/Tencent/QQNT/QQ.exe"` | 本机 QQ 主程序路径。`ntqq_init.py` 探测不到时会回退到该默认值，并把探测结果写回 `config.json`；当前业务脚本不直接启动 QQ。 |
-| `index_days` | int | `30` | `ntqq_build.py` 未显式传 `--days` 时的滚动索引天数。 |
+| `index_days` | int | `30` | `ntqq_build.py` 未显式传 `--days` / `--window` 时的滚动索引天数。 |
 | `decrypt` | string 数组 | `["nt_msg.db", "group_info.db", "profile_info.db"]` | `ntqq_build.py` 需要解密的库文件名列表（位于 `<qq_data_dir>/<account>/nt_qq/nt_db/`）。 |
 | `class_groups` | int 数组 | `[]` | 班群号列表。班群模式/报告中会格外详细地输出。 |
 | `class_group_names` | object | `{}` | 班群号到名称的映射；`ntqq_init.py` 初始化时会补齐为空对象，当前报告逻辑未直接读取（兼容保留）。 |
+| `group_aliases` | object | `{}` | 群名缩写到全称的映射（如 `"某校简称": "某某大学"`），供 `ntqq_report.py --ask` 解析群名；`load_aliases()` 直接从 `config.json` 读取。 |
 | `glossary_autoupdate` | bool | `true` | 关键词库自动更新开关（兼容保留；当前代码仅保留默认值，未读取该开关）。 |
 | `include_c2c` | bool | `false` | 是否同时索引私聊消息。为 `true` 时 `ntqq_build.py` 会把 `c2c_msg_table` 抽取到独立的 `c2c_messages` / `c2c_groups` 表，与群聊物理隔离；也可用 `--include-c2c` 临时开启。 |
-| `clean_plain_after_build` | bool | `false` | 构建索引后是否自动清理 `data/plain/` 下的明文数据库副本；也可用 `--clean-plain` 临时开启。 |
-| `crawler` | object | `{"bridge_port": 48920, "batch_size": 30, "request_delay_ms": 1000, "max_retry": 3}` | 缺口漫游爬虫配置。`ntqq_crawler.py` 读取 `bridge_port`（本地桥接端口）、`batch_size`（每批拉取条数）、`request_delay_ms`（请求间隔毫秒）；`max_retry` 目前为预留字段，代码未读取。 |
-| `group_aliases` | object | `{}` | 群名缩写到全称的映射（如 `"某校简称": "某某大学"`），供 `ntqq_report.py --ask` 解析群名；`load_aliases()` 直接从 `config.json` 读取。 |
-| `media_cache_dir` | string | `""` | 图片缓存目录；留空表示使用 `<root>/media`。 |
+| `clean_plain_after_build` | bool | `false` | 构建索引后是否自动清理 `data/plain/` 下的明文数据库副本（按 `decrypt` 列表）；也可用 `--clean-plain` 临时开启。 |
+| `keep_plain` | bool | `true`（`DEFAULT_CONFIG`；`config.example.json` 中为 `false`） | 是否保留明文缓存 `data/plain/nt_msg.db`。为 `false` 且未传 `--keep-plain` 时，`ntqq_build.py` 在构建后调用 `cleanup_plain` 删除 `nt_msg.db` 及其 `-wal`/`-shm`/`-journal`；与 `clean_plain_after_build` 的「清理全部明文库副本」不同。 |
+| `media_cache_dir` | string | `""` | 图片缓存目录；留空表示使用 `<root>/media`。`ntqq_media.py` 与 `ntqq_ocr.py` 都会读取。 |
 
 ## 最小示例
 
@@ -35,16 +35,11 @@
   "decrypt": ["nt_msg.db", "group_info.db", "profile_info.db"],
   "class_groups": [],
   "class_group_names": {},
+  "group_aliases": {},
   "glossary_autoupdate": true,
   "include_c2c": false,
   "clean_plain_after_build": false,
-  "crawler": {
-    "bridge_port": 48920,
-    "batch_size": 30,
-    "request_delay_ms": 1000,
-    "max_retry": 3
-  },
-  "group_aliases": {},
+  "keep_plain": false,
   "media_cache_dir": ""
 }
 ```

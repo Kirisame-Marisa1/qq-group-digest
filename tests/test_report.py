@@ -15,8 +15,9 @@ sys.path.insert(0, SCRIPTS_DIR)
 from ntqq_core import INDEX_SCHEMA, run_index_migrations, rebuild_fts, now_ts
 from ntqq_report import (
     keywords, parse_time_hint, anon_code, scrub, mask_names,
-    focus_block, search_messages, ask
+    focus_block, search_messages, ask, member_report
 )
+import ntqq_slice
 
 
 class TestReport(unittest.TestCase):
@@ -132,7 +133,7 @@ class TestReport(unittest.TestCase):
 
                 t0, t1 = 1760000000, 1760010000
 
-                # 插入群信息与群消息
+                # 插入群信息与群消息（含第 16 列 seq）
                 idx.execute(
                     "INSERT INTO groups VALUES (20001, '编译原理课程群', ?, ?, 3)",
                     (t0, t0 + 300)
@@ -140,16 +141,16 @@ class TestReport(unittest.TestCase):
                 group_msgs = [
                     (1, t0 + 10, '2026-10-01', 10, 20001, '编译原理课程群',
                      'u1', 111111, '张老师', 0, 1, 0, 'text',
-                     '今天我们讲解词法分析器与正则表达式自动机转换', None),
+                     '今天我们讲解词法分析器与正则表达式自动机转换', None, 1001),
                     (2, t0 + 120, '2026-10-01', 10, 20001, '编译原理课程群',
                      'u2', 222222, '助教', 0, 1, 0, 'text',
-                     '实验一编译器前端语法分析大作业将在下周三截止提交', None),
+                     '实验一编译器前端语法分析大作业将在下周三截止提交', None, 1002),
                     (3, t0 + 240, '2026-10-01', 10, 20001, '编译原理课程群',
                      'u3', 333333, '同学甲', 0, 1, 0, 'text',
-                     '请问食堂今天中午有什么好吃的推荐吗', None),
+                     '请问食堂今天中午有什么好吃的推荐吗', None, 1003),
                 ]
                 idx.executemany(
-                    "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO messages VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     group_msgs
                 )
 
@@ -213,8 +214,133 @@ class TestReport(unittest.TestCase):
                 self.assertEqual(n_c2c, 2)
                 self.assertEqual(len(scored_c2c), 1)
                 self.assertEqual(scored_c2c[0][3]['msg_id'], 101)
+
+                # 6. 验证 member_report() 群友个人发言专报
+                out_lines = []
+                mres = member_report(idx, out_lines, '助教', t0, t1, ctx=1)
+                self.assertEqual(mres['matched'], 1)
+                self.assertEqual(mres['n'], 1)
+                report_txt = '\n'.join(out_lines)
+                self.assertIn('### 助教 · 概览', report_txt)
+                self.assertIn('实验一编译器前端语法分析大作业', report_txt)
             finally:
                 idx.close()
+
+    def test_ntqq_slice_helpers(self):
+        """测试 ntqq_slice 按需解析辅助函数 cols_of 与 varint。"""
+        sql = 'CREATE TABLE "group_msg_table"("40001" INT PRIMARY KEY, "40003" INT, "40800" BLOB, UNIQUE("40001"))'
+        self.assertEqual(ntqq_slice.cols_of(sql), ['40001', '40003', '40800'])
+        v, nxt = ntqq_slice.varint(b'\x81\x05', 0)
+        self.assertEqual(v, 133)
+        self.assertEqual(nxt, 2)
+
+    def test_html_visual_digest_and_anonymize(self):
+        """测试 ntqq_html 交互式 HTML 简报生成、时段话题聚类、群友画像、XSS 防护与脱敏保证。"""
+        from ntqq_core import fmt
+        from ntqq_report import anon_unknown, code_label, ANON_LABELS
+        from ntqq_html import build_digest_payload, render_html_report
+
+        rows = [
+            {
+                'msg_id': 1, 'ts': 1760000100, 'day': '2026-10-09', 'hour': 2,
+                'group_code': 12345678, 'group_name': '2026级计算机1班通知群',
+                'sender_name': '王班长', 'kind': 'text',
+                'text': '@全体成员 重要通知：请大家明天下午提交软件工程课程设计报告，联系人 QQ 87654321 <script>alert(1)</script>'
+            },
+            {
+                'msg_id': 2, 'ts': 1760000200, 'day': '2026-10-09', 'hour': 2,
+                'group_code': 12345678, 'group_name': '2026级计算机1班通知群',
+                'sender_name': '李同学', 'kind': 'reply',
+                'text': '[引用 王班长: 重要通知] 收到！请问软件工程课程设计报告需要交纸质版吗？'
+            },
+            {
+                'msg_id': 3, 'ts': 1760000300, 'day': '2026-10-09', 'hour': 2,
+                'group_code': 12345678, 'group_name': '2026级计算机1班通知群',
+                'sender_name': '王班长', 'kind': 'text',
+                'text': '软件工程课程设计报告只需要提交电子版 PDF 即可。'
+            },
+        ]
+        prepared = [(3, 3, 12345678, '2026级计算机1班通知群', rows, 1)]
+        meta_info = {
+            'title': 'QQ 群聊可视化简报',
+            'is_c2c': False,
+            'anonymized': False,
+            'brief': False,
+            'class_mode': True,
+            'cutoff_str': '2026-10-09 12:00:00',
+            'built_str': '2026-10-09 12:00:05',
+            'age_min': 0,
+            'scan_rows': '3',
+            'read_errors': '0',
+            'src_mode': '一致快照',
+            'window_str': '2026-10-09 00:00 ~ 2026-10-09 12:00',
+            'cur_n': 3,
+            'prev_n': 1,
+            'delta': 2,
+            'bad_days': [],
+            'state_lines': [],
+        }
+
+        payload = build_digest_payload(
+            meta_info=meta_info,
+            prepared=prepared,
+            focus_rows=rows,
+            fmt_fn=fmt,
+            kw_fn=keywords,
+            class_groups={12345678},
+            markdown_text='# 测试报告',
+        )
+        self.assertEqual(payload['mode'], 'digest')
+        self.assertEqual(payload['kpis']['total_conv'], 3)
+        self.assertEqual(payload['kpis']['group_count'], 1)
+        self.assertTrue(len(payload['focus_items']) >= 1)
+        self.assertTrue(len(payload['groups'][0]['threads']) >= 1)
+        self.assertTrue(len(payload['groups'][0]['speakers']) >= 2)
+
+        html_out = render_html_report(payload)
+        self.assertIn('<!DOCTYPE html>', html_out)
+        self.assertIn('Claude 视窗', html_out)
+        self.assertIn('Bento 交互看板', html_out)
+        self.assertIn('纸上日报视图', html_out)
+        self.assertIn('--claude-terracotta', html_out)
+        self.assertIn('claude-artifact', html_out)
+        self.assertIn('莫奈纸雕', html_out)
+        self.assertIn('--monet-ink', html_out)
+        self.assertIn('monet-book-shell', html_out)
+        self.assertIn('monet-ribbons', html_out)
+        # 验证 <script> 标签被安全转义为 \u003cscript\u003e，不出现原生恶意脚本闭合
+        self.assertNotIn('<script>alert(1)</script>', html_out)
+        self.assertIn('\\u003cscript\\u003ealert(1)\\u003c/script\\u003e', html_out)
+
+        # 验证 --anonymize 脱敏模式下不泄露真名、群号或 QQ 号
+        ANON_LABELS[12345678] = '群1'
+        try:
+            anon_map = {12345678: {'王班长': '用户A', '李同学': '用户B'}}
+            meta_anon = dict(meta_info, anonymized=True)
+            payload_anon = build_digest_payload(
+                meta_info=meta_anon,
+                prepared=prepared,
+                focus_rows=rows,
+                fmt_fn=fmt,
+                kw_fn=keywords,
+                anon_map=anon_map,
+                anon_unknown_fn=anon_unknown,
+                mask_names_fn=mask_names,
+                code_label_fn=code_label,
+                scrub_fn=scrub,
+                class_groups={12345678},
+                markdown_text='# 脱敏报告',
+            )
+            html_anon = render_html_report(payload_anon)
+            self.assertNotIn('王班长', html_anon)
+            self.assertNotIn('李同学', html_anon)
+            self.assertNotIn('12345678', html_anon)
+            self.assertNotIn('87654321', html_anon)
+            self.assertIn('用户A', html_anon)
+            self.assertIn('用户B', html_anon)
+            self.assertIn('【QQ号】', html_anon)
+        finally:
+            ANON_LABELS.pop(12345678, None)
 
 
 if __name__ == '__main__':

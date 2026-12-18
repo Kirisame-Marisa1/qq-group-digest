@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""从 cached/index.db 生成报告：单群 / 多群汇总 / 关键词检索。
+"""从 cached/index.db 生成报告：单群 / 多群汇总 / 关键词检索 / 群友发言专报。
 
 用法示例：
   ntqq_report.py --active --hours 6 --brief
   ntqq_report.py --group <群号> --hours 48
   ntqq_report.py --search <关键词> --days 7
+  ntqq_report.py --member <群友昵称> --days 30
 """
-import argparse, json, math, os, re, sqlite3, sys
+import argparse, bisect, contextlib, json, math, os, re, sqlite3, sys
 from collections import Counter
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ntqq_core import (open_index, now_ts, fmt, parse_when, log, log_debug, log_warn, set_log_level,
-                       APP, OUTPUT, ensure_dirs, KNOW, GLOSSARY, TZ, MEDIA)
-from datetime import datetime, timedelta
-import sqlite3 as _sq3
+                       APP, OUTPUT, ensure_dirs, KNOW, GLOSSARY, TZ, MEDIA, AT_MENTION_RE,
+                       row_to_dict, validate_sql_ident)
 
 SYS_KINDS = ('system', 'empty')
 MEDIA_KINDS = ('image', 'sticker', 'audio')
@@ -22,6 +24,11 @@ BARS = '▁▂▃▄▅▆▇█'
 KW_SAMPLE_CAP = 20000
 HEXONLY = re.compile(r'^[0-9A-Fa-f]{2,8}[A-Za-z0-9]{0,4}$')
 FILELIKE = re.compile(r'\.(jpg|jpeg|png|gif|webp|bmp|mp4|mp3|amr|silk|zip|rar|7z|pdf|docx?|xlsx?|txt)$', re.I)
+RE_FWD = re.compile(r'\[转发聊天记录[^\]]*\]')
+RE_RUN = re.compile(r'[\u4e00-\u9fffA-Za-z0-9]{2,}')
+AT_NAME = AT_MENTION_RE
+RE_CJK_RUN = re.compile(r'[\u4e00-\u9fff]{2,}')
+RE_ALNUM_RUN = re.compile(r'[A-Za-z0-9]{2,}')
 
 
 def bar(v, mx, width=10):
@@ -34,24 +41,30 @@ def keywords(texts, min_count=3, topk=20):
     texts = texts[:KW_SAMPLE_CAP]
     cnt = Counter()
     for t in texts:
-        t = re.sub(r'\[转发聊天记录[^\]]*\]', ' ', t or '')
-        for run in re.findall(r'[\u4e00-\u9fffA-Za-z0-9]{2,}', t):
+        if not t:
+            continue
+        if '[' in t:
+            t = RE_FWD.sub(' ', t)
+        for run in RE_RUN.findall(t):
             if FILELIKE.search(run):
                 continue
-            L = len(run)
+            L = min(len(run), 80)
             for n in (2, 3, 4, 5, 6):
                 if n > L:
                     break
                 for i in range(L - n + 1):
                     g = run[i:i + n]
-                    if all(c in NOISE_CHARS for c in g):
-                        continue
-                    has_cjk = any('\u4e00' <= c <= '\u9fff' for c in g)
+                    if g[0] in NOISE_CHARS and g[-1] in NOISE_CHARS:
+                        if n == 2 or all(c in NOISE_CHARS for c in g):
+                            continue
+                    c0, c1 = g[0], g[1]
+                    has_cjk = ('\u4e00' <= c0 <= '\u9fff') or ('\u4e00' <= c1 <= '\u9fff')
                     if not has_cjk:
-                        if HEXONLY.match(g) or g.isdigit():
-                            continue
-                        if n < 3:
-                            continue
+                        if n > 2 and any('\u4e00' <= c <= '\u9fff' for c in g[2:]):
+                            has_cjk = True
+                        else:
+                            if HEXONLY.match(g) or g.isdigit() or n < 3:
+                                continue
                     cnt[g] += 1
     cand = sorted(((g, c) for g, c in cnt.items() if c >= min_count),
                   key=lambda x: (-x[1] * (1 + 0.45 * (len(x[0]) - 2)), -len(x[0]), x[0]))
@@ -67,7 +80,6 @@ def keywords(texts, min_count=3, topk=20):
 
 NOTICE_RE = re.compile(r'通知|公告|全体成员|@全体|报名|截止|考试|安排|开会|班会|答辩|选课|放假|调休|'
                          r'地点|时间|务必|重要|请大家|记得|提交|作业|补考|重修|会议|签到|统计|填表|接龙')
-CLASS_HINT = re.compile(r'班|通知群|学习|学院|年级')
 
 
 def focus_block(rows, title='重点速览（通知 / 公告 / 长文 / 转发）', top=40, anon=None):
@@ -132,8 +144,10 @@ def block(code, name, rows, max_msgs, show_media=False, prev_n=None, brief=False
     kinds = Counter(r['kind'] for r in conv)
     ats = Counter()
     for r in conv:
-        for m in re.findall(r'@([^\s@|]{1,16})', mk(r['text']) or ''):
-            ats[m] += 1
+        t = mk(r['text']) or ''
+        if '@' in t:
+            for m in AT_NAME.findall(t):
+                ats[m] += 1
     L = []
     L.append('## %s (%s)' % (name or '未知群', code_label(code)))
     L.append('')
@@ -189,9 +203,6 @@ def block(code, name, rows, max_msgs, show_media=False, prev_n=None, brief=False
 # ── 自然语言提问（关键词检索） ─────────────────────────────────────────────
 # 只在「结构助词/代词」处断句，绝不切 不/过/来 —— 否则「看不过来」会碎成「看」「来」
 PARTICLE = set('的了是吗呢吧啊哦嗯呀嘛着我你他她它们这那有在')
-COMMON2 = set('''这个 那个 什么 怎么 就是 不是 可以 没有 我们 你们 他们 有人 一个 现在 知道 因为 所以
-但是 然后 还是 已经 时候 感觉 真的 应该 可能 一样 出来 起来 一下 这样 那样 自己 大家 同学 老师 今天 明天 昨天
-早上 晚上 上午 下午 东西 事情 问题 时间 地方 有点 表示 直接 完全 突然 是不是 有没有 抱怨 什么 最近 刚刚'''.split())
 ASK_STOP = ['是不是', '有没有', '有没有人', '刚刚', '刚才', '今天', '昨天', '最近', '现在', '这几天',
             '这个', '那个', '有人', '请问', '帮我', '查一下', '看看', '谁', '什么', '怎么', '为啥',
             '为什么', '是不是有人', '在不在', '聊过', '聊了', '说过', '提到', '关于', '一下', '吗', '呢', '吧']
@@ -233,24 +244,15 @@ def _lcs_len(a, b):
     return best
 
 
-def load_aliases():
-    try:
-        return json.load(open(os.path.join(APP, 'config.json'), encoding='utf-8')).get('group_aliases', {})
-    except Exception:
-        return {}
-
-
-GENERIC = set('群 的 了 是 有 在 和 与 或 东方 同好 交流 会 社 们 大家')
-
-
 def resolve_group(idx, q, topn=4, grp_table='groups'):
     """从问句猜群：先做别名展开，再按最长公共子串打分。"""
+    grp_table = validate_sql_ident(grp_table)
     aliases = load_aliases()
     qq = q
     for k, v in aliases.items():
         if k in qq:
             qq = qq.replace(k, v)
-    rows = idx.execute('SELECT group_code, group_name FROM %s WHERE group_name IS NOT NULL' % grp_table).fetchall()
+    rows = idx.execute('SELECT group_code, group_name FROM "%s" WHERE group_name IS NOT NULL' % grp_table).fetchall()
     scored = []
     for code, name in rows:
         if not name:
@@ -267,6 +269,14 @@ def resolve_group(idx, q, topn=4, grp_table='groups'):
             scored.append((s, code, name))
     scored.sort(reverse=True)
     return scored[:topn]
+
+
+def load_aliases():
+    try:
+        with open(os.path.join(APP, 'config.json'), encoding='utf-8') as fh:
+            return json.load(fh).get('group_aliases', {})
+    except Exception:
+        return {}
 
 
 def extract_keywords(q):
@@ -287,11 +297,11 @@ def extract_keywords(q):
     # 在结构助词处断开，再在每段内取 2/3/4 元组
     clean = ''.join((' ' if c in PARTICLE else c) for c in clean)
     grams = set()
-    for run in re.findall(r'[\u4e00-\u9fff]{2,}', clean):
+    for run in RE_CJK_RUN.findall(clean):
         for L in (2, 3, 4):
             for i in range(len(run) - L + 1):
                 grams.add(run[i:i + L])
-    for run in re.findall(r'[A-Za-z0-9]{2,}', clean):
+    for run in RE_ALNUM_RUN.findall(clean):
         if not run.isdigit():
             grams.add(run.lower())
     return known, sorted(grams, key=lambda x: -len(x))
@@ -331,6 +341,31 @@ def search_messages(idx, query, t0, t1, msg_table='messages'):
             seen_ids.add(mid)
             out.append(r)
 
+    # 3. 关联检索图片 OCR 识别文本（本地 WinRT 识图）
+    try:
+        from ntqq_ocr import search_ocr_text
+        ocr_hits = search_ocr_text(idx, q)
+        if ocr_hits:
+            hit_md5s = [h["md5"] for h in ocr_hits]
+            placeholders = ",".join("?" for _ in hit_md5s)
+            media_sql = "SELECT msg_id, md5 FROM media WHERE md5 IN (" + placeholders + ")"
+            md5_map = {row["md5"]: row["msg_id"] for row in idx.execute(media_sql, hit_md5s).fetchall()}
+            if md5_map:
+                mids = list(md5_map.values())
+                m_placeholders = ",".join("?" for _ in mids)
+                ocr_msg_sql = "SELECT * FROM " + msg_table + " WHERE msg_id IN (" + m_placeholders + ") AND ts>=? AND ts<=?"
+                for r in idx.execute(ocr_msg_sql, mids + [t0, t1]).fetchall():
+                    mid = r["msg_id"]
+                    if mid not in seen_ids:
+                        seen_ids.add(mid)
+                        ocr_info = next((h for h in ocr_hits if md5_map.get(h["md5"]) == mid), None)
+                        r_dict = dict(r)
+                        snippet = ocr_info["ocr_text"].replace("\n", " ")[:40] if ocr_info else ""
+                        r_dict["text"] = (r_dict.get("text") or "") + ' [📷 识图命中: "%s"]' % snippet
+                        out.append(r_dict)
+    except Exception as e:
+        log_debug("OCR 联动检索跳过: %s" % e)
+
     out.sort(key=lambda r: r['ts'])
     return out
 
@@ -355,7 +390,10 @@ def ask(idx, q, t0, t1, group_codes=None, limit=40, msg_table='messages', grp_ta
     rows = idx.execute('SELECT * FROM %s WHERE %s ORDER BY group_code, ts' % (msg_table, where), params).fetchall()
     n = max(1, len(rows))
     def clean_meta(t):
-        t = re.sub(r'\[转发聊天记录[^\]]*\]', ' ', t or '')
+        if not t:
+            return ''
+        if '[' in t:
+            t = RE_FWD.sub(' ', t)
         for n in excl:
             t = t.replace(n, ' ')
         return t.lower()
@@ -468,74 +506,303 @@ def scrub(text):
     return QQNUM.sub('【QQ号】', text)
 
 
-def main():
+# ── 群友个人发言专报 ────────────────────────────────────────────────────────
+AT_RE = re.compile(r'@([^\s@|]{1,24})')
+
+
+def _clip(s, n=1200):
+    s = s or ''
+    return s if len(s) <= n else s[:n] + '…[+%d字]' % (len(s) - n)
+
+
+def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
+                  max_lines=0, detail_top=5, all_matches=False,
+                  msg_table='messages', grp_table='groups'):
+    """某位群友的发言专报：概览 + 逐条原文（正文不截断，可选带上文）。
+
+    who        : 昵称（默认子串匹配，exact=True 时完全相等）
+    group_spec : 限定群（群号或群名片段）的列表；None = 全部群
+    ctx        : 每条发言前带几条其他人的上文（0 = 不带）
+    max_lines  : 最多印多少条自己的发言（0 = 不限）
+    """
+    out.append('## 群友发言：%s' % who)
+    out.append('')
+    where = 'sender_name %s ? AND ts>=? AND ts<=?' % ('=' if exact else 'LIKE')
+    params = [who if exact else '%' + who + '%', t0, t1]
+
+    codes = None
+    if group_spec:
+        codes = []
+        for g in idx.execute('SELECT group_code, group_name FROM %s' % grp_table):
+            for s in group_spec:
+                s = (s or '').strip()
+                if not s:
+                    continue
+                if str(g['group_code']) == s or (g['group_name'] and s in g['group_name']) or s in str(g['group_code']):
+                    if g['group_code'] not in codes:
+                        codes.append(g['group_code'])
+        if not codes:
+            out.append('- ⚠ 没匹配到群 %s；用 `--list-groups` 看群名/群号。' % group_spec)
+            return {'matched': 0, 'n': 0}
+        where += ' AND group_code IN (%s)' % ','.join('?' * len(codes))
+        params += codes
+
+    rows = idx.execute('SELECT * FROM %s WHERE %s ORDER BY ts' % (msg_table, where), params).fetchall()
+    out.append('- 查询窗口: %s ~ %s%s'
+               % (fmt(t0, '%Y-%m-%d %H:%M'), fmt(t1, '%Y-%m-%d %H:%M'),
+                  ('；限定群 %s' % '、'.join(str(c) for c in codes)) if codes else '（全部群）'))
+    if not rows:
+        out.append('')
+        out.append('> 窗口内没有该昵称的发言。放宽窗口（`--days`/`--since`）或换昵称片段再试。')
+        return {'matched': 0, 'n': 0}
+
+    by = {}
+    for r in rows:
+        by.setdefault(r['sender_name'], []).append(r)
+    out.append('- 命中 **%d 个昵称**，合计 **%d 条**' % (len(by), len(rows)))
+    out.append('')
+    if len(by) > 1:
+        out.append('| 昵称 | 条数 | 首发 | 末次 | 主要群 |')
+        out.append('|---|---|---|---|---|')
+        for nm, rs in sorted(by.items(), key=lambda x: -len(x[1])):
+            gl = Counter((r['group_name'] or str(r['group_code'])) for r in rs)
+            out.append('| %s | %d | %s | %s | %s |' % (
+                nm, len(rs), fmt(min(r['ts'] for r in rs), '%m-%d %H:%M'),
+                fmt(max(r['ts'] for r in rs), '%m-%d %H:%M'),
+                '、'.join('%s(%d)' % (k, v) for k, v in gl.most_common(3))))
+        out.append('')
+        out.append('> 命中多个昵称说明它们**不是同一个人**，下面逐个给出概览与原文。')
+        out.append('')
+
+    order = sorted(by.items(), key=lambda x: -len(x[1]))
+    if len(order) > detail_top and not all_matches:
+        out.append('> 命中 %d 个昵称，默认只展开条数最多的前 %d 个；要全部展开加 --all-matches，'
+                   '用更长的昵称片段或 --exact 可以一次命中一个。' % (len(order), detail_top))
+        out.append('')
+        order = order[:detail_top]
+
+    for nm, rs in order:
+        conv = [r for r in rs if r['kind'] not in SYS_KINDS]
+        days = sorted({r['day'] for r in rs})
+        out.append('### %s · 概览' % nm)
+        out.append('')
+        out.append('- 发言 **%d 条**（有效对话 %d），覆盖 **%d 天**（%s）'
+                   % (len(rs), len(conv), len(days), '、'.join(days[:24])))
+        out.append('- 内容构成: ' + ', '.join('%s=%d' % (k, v)
+                   for k, v in Counter(r['kind'] for r in rs).most_common()))
+        hd = Counter(r['hour'] for r in rs)
+        mx = max(hd.values()) if hd else 1
+        out.append('- 活跃时段（时:条数）:')
+        for h in range(24):
+            if hd.get(h):
+                out.append('    %02d时 %-12s %d' % (h, bar(hd[h], mx, 12), hd[h]))
+        ats = Counter()
+        for r in conv:
+            t = r['text'] or ''
+            if '@' in t:
+                for m in AT_RE.findall(t):
+                    ats[m.strip()] += 1
+        if ats:
+            out.append('- @ 过的人: ' + '、'.join('%s(%d)' % (k, v) for k, v in ats.most_common(10)))
+        safe = nm.replace('%', '').replace('_', '')
+        if safe:
+            gcodes = sorted({r['group_code'] for r in rs})
+            q = 'SELECT * FROM %s WHERE ts>=? AND ts<=? AND sender_name<>? AND text LIKE ?' % msg_table
+            pp = [t0, t1, nm, '%' + safe + '%']
+            if gcodes:
+                q += ' AND group_code IN (%s)' % ','.join('?' * len(gcodes))
+                pp += gcodes
+            be = idx.execute(q, pp).fetchall()
+            if be:
+                out.append('- 被别人 @/提到 **%d 次**，主要来自: %s' % (len(be),
+                           '、'.join('%s(%d)' % (k, v)
+                                     for k, v in Counter(r['sender_name'] for r in be).most_common(8))))
+        kw = keywords([r['text'] for r in conv if r['text']], min_count=3, topk=15)
+        if kw:
+            out.append('- 高频词: ' + ', '.join('%s(%d)' % (k, v) for k, v in kw))
+        out.append('')
+
+        out.append('### %s · 逐条原文（正文不截断%s）'
+                   % (nm, ('，每条带 %d 条上文' % ctx) if ctx else ''))
+        out.append('')
+        cache, shown, curday, last_ctx = {}, 0, None, set()
+        for r in rs:
+            if r['day'] != curday:
+                curday = r['day']
+                out.append('**%s**' % curday)
+                out.append('')
+            if ctx:
+                code = r['group_code']
+                if code not in cache:
+                    cache[code] = idx.execute(
+                        'SELECT ts, sender_name, text, kind FROM %s WHERE group_code=? AND ts>=? AND ts<=? ORDER BY ts'
+                        % msg_table,
+                        (code, t0 - 3600, t1)).fetchall()
+                arr = cache[code]
+                tss = [x['ts'] for x in arr]
+                i = bisect.bisect_left(tss, r['ts'])
+                cur_ctx = [p for p in arr[max(0, i - ctx):i]
+                           if (p['text'] or '').strip() and p['kind'] not in SYS_KINDS]
+                for p in cur_ctx:
+                    # 连续两条自己的发言，上文大量重叠——只印上一轮没印过的那几条
+                    if (p['ts'], p['sender_name']) in last_ctx:
+                        continue
+                    out.append('    ↳ %s %s: %s'
+                               % (fmt(p['ts'], '%H:%M'), p['sender_name'], _clip(p['text'], 200)))
+                last_ctx = {(p['ts'], p['sender_name']) for p in cur_ctx}
+            loc = '' if (len(by) == 1 and not codes) else '[%s] ' % (r['group_name'] or r['group_code'])
+            body = _clip(r['text']) if (r['text'] or '').strip() else '[%s]' % r['kind']
+            out.append('%s %s%s: %s' % (fmt(r['ts'], '%m-%d %H:%M'), loc, nm, body))
+            shown += 1
+            if max_lines and shown >= max_lines:
+                out.append('')
+                out.append('> 已达 --max-msgs 上限（%d 条），后面的没印；调大 --max-msgs 或收窄窗口。' % max_lines)
+                break
+        out.append('')
+
+    return {'matched': len(by), 'n': len(rows),
+            'names': [{'name': nm, 'n': len(rs)} for nm, rs in sorted(by.items(), key=lambda x: -len(x[1]))]}
+
+
+def build_argument_parser() -> argparse.ArgumentParser:
+    """构建命令行参数解析器。"""
     ap = argparse.ArgumentParser()
     ap.add_argument('--ask', default=None, help='自然语言提问，例如「某群今天聊某话题了吗」')
-    ap.add_argument('--ctx', type=int, default=3, help='--ask 时每条命中前后带几条上下文（默认 3）')
+    ap.add_argument('--ctx', type=int, default=3, help='--ask / --member 时每条命中前带几条上下文（默认 3；--member 传 0 可关掉）')
     ap.add_argument('--anonymize', action='store_true', help='昵称->代号，并抹掉 QQ 号（外传用）')
     ap.add_argument('--active', action='store_true')
     ap.add_argument('--group', action='append', default=[])
     ap.add_argument('--c2c', action='store_true', help='查询私聊记录（与群聊完全隔离，需先 ntqq_build.py --include-c2c）')
     ap.add_argument('--contact', action='append', default=[], help='指定私聊联系人 QQ 号或昵称片段（自动开启 --c2c）')
     ap.add_argument('--search', default=None)
+    ap.add_argument('--member', default=None,
+                    help='某位群友的昵称（默认子串匹配）。输出「概览 + 逐条原文」，正文不截断；'
+                         '配合 --group 限定群、--exact 精确匹配、--days/--since 限定窗口')
+    ap.add_argument('--exact', action='store_true', help='--member 时要求昵称完全相等')
+    ap.add_argument('--all-matches', action='store_true',
+                    help='--member 命中多个昵称时全部展开（默认只展开条数最多的前 5 个）')
     ap.add_argument('--list-groups', action='store_true')
     ap.add_argument('--since'); ap.add_argument('--until')
     ap.add_argument('--hours', type=float); ap.add_argument('--days', type=float)
-    ap.add_argument('--max-msgs', type=int, default=150)
-    ap.add_argument('--max-chars', type=int, default=200000)
+    ap.add_argument('--max-msgs', type=int, default=None,
+                    help='最多印多少条（群报告默认 150；--member 模式默认为不限，只在显式指定时才截断）')
+    ap.add_argument('--max-chars', type=int, default=200000,
+                    help='整份报告的全局字符上限（不是每行！）。超出即把整篇从尾巴截断并附一行标记；默认 %(default)s。')
     ap.add_argument('--min-conv', type=int, default=1)
     ap.add_argument('--show-media', action='store_true', help='正文里也列出图片/表情/语音')
     ap.add_argument('--brief', action='store_true', help='每群只输出最近的原文，适合多群速览')
-    ap.add_argument('--out', default=None, help='把报告写入文件')
+    ap.add_argument('--out', default=None, help='把报告写入文件（默认同时生成同名 .html 交互式可视化简报）')
+    ap.add_argument('--html', default=None, help='把交互式可视化简报写入指定 HTML 路径')
+    ap.add_argument('--no-html', action='store_true', help='传 --out 时不自动生成同名 .html 可视化简报')
     ap.add_argument('--json', default=None)
     ap.add_argument('--class-mode', action='store_true', help='班群模式：重点速览 + 不限篇幅逐条')
     ap.add_argument('--no-focus', action='store_true', help='不输出重点速览')
     ap.add_argument('--media-list', default=None, help='把窗口内图片候选写成 TSV')
     ap.add_argument('--no-group-state', action='store_true',
                     help='不在报告里输出「群变更」（新入群/退群/改名）段落')
+    ap.add_argument('--links', action='store_true', help='在报告中提取并输出「群内资源与链接合辑」')
+    ap.add_argument('--actions', action='store_true', help='在报告中提取并输出「待办事项与决议雷达」')
+    ap.add_argument('--export', choices=['obsidian'], default=None, help='导出格式规范，例如 obsidian')
+    ap.add_argument('--obsidian-vault', default=None, help='指定导出到 Obsidian 库的目录路径')
+    ap.add_argument('--social', action='store_true', help='分析并输出「群聊社交互动网络分析」')
+    ap.add_argument('--wrapped', action='store_true', help='生成「群聊时光机 / 回忆录」')
+    ap.add_argument('--structured', action='store_true', default=False,
+                    help='采用模块 5 规范：4 大标准化板块（热点/资源/金句/微画像）与 [Ref: #seq] 溯源锚点')
     ap.add_argument('--verbose', action='store_true', help='显示调试日志')
-    a = ap.parse_args()
+    return ap
 
+
+def resolve_report_time_window(a: argparse.Namespace, now: int) -> Tuple[int, int, int]:
+    """解析报告时间窗口 (t0, t1, span)。"""
+    if a.since:
+        t0 = parse_when(a.since)
+    elif a.hours is not None:
+        t0 = now - int(max(0.0, a.hours) * 3600)
+    elif a.days is not None:
+        t0 = now - int(max(0.0, a.days) * 86400)
+    else:
+        t0 = now - 6 * 3600
+    t1 = parse_when(a.until) if a.until else now
+    span = max(60, t1 - t0)
+    return t0, t1, span
+
+
+def handle_list_groups(idx: sqlite3.Connection, grp_table: str) -> None:
+    """输出群组或联系人列表。"""
+    grp_table = validate_sql_ident(grp_table)
+    for g in idx.execute('SELECT * FROM "%s" ORDER BY n DESC' % grp_table):
+        print('%s  %-30s %6d 条  %s ~ %s' % (g['group_code'], (g['group_name'] or '-')[:30], g['n'],
+              fmt(g['first_ts'], '%m-%d %H:%M'), fmt(g['last_ts'], '%m-%d %H:%M')))
+
+
+def _sanitize_row_dict(r, anon_map, is_anon):
+    d = row_to_dict(r)
+    if not is_anon:
+        return d
+    code = d.get('group_code')
+    gm = anon_map.get(code, {})
+    sname = d.get('sender_name') or ''
+    if sname:
+        d['sender_name'] = anon_unknown(sname, gm)
+    txt = d.get('text') or ''
+    if txt:
+        d['text'] = mask_names(txt, gm)
+    if code in ANON_LABELS:
+        d['group_name'] = code_label(code)
+    return d
+
+
+def run_report(a: argparse.Namespace) -> Optional[dict]:
+    """主报表执行与分发引擎。"""
     if a.verbose:
         set_log_level(True)
     if a.contact:
         a.c2c = True
         a.group.extend(a.contact)
+    msgs_given = a.max_msgs is not None
+    if a.max_msgs is None:
+        a.max_msgs = 150
 
-    msg_table = 'c2c_messages' if a.c2c else 'messages'
-    grp_table = 'c2c_groups' if a.c2c else 'groups'
+    md_out = a.out
+    html_out = a.html
+    if a.out and a.out.lower().endswith(('.html', '.htm')):
+        if not a.no_html:
+            html_out = a.html or a.out
+        md_out = None
+    elif a.out and not a.no_html and not html_out:
+        html_out = os.path.splitext(a.out)[0] + '.html'
 
-    idx = open_index(); idx.row_factory = sqlite3.Row
+    msg_table = validate_sql_ident('c2c_messages' if a.c2c else 'messages')
+    grp_table = validate_sql_ident('c2c_groups' if a.c2c else 'groups')
+
+    with contextlib.closing(open_index()) as idx:
+        idx.row_factory = sqlite3.Row
+        return _run_report_with_idx(a, idx, msg_table, grp_table, msgs_given, md_out, html_out)
+
+
+def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_table: str, grp_table: str,
+                         msgs_given: bool, md_out: Optional[str], html_out: Optional[str]) -> Optional[dict]:
+    ANON_LABELS.clear()
+
     def meta(k, d='0'):
         r = idx.execute('SELECT value FROM meta WHERE key=?', (k,)).fetchone()
         return r[0] if r else d
+
     cutoff = int(meta('cutoff_ts') or 0)
     built = int(meta('built_at') or 0)
     scan_rows = meta('scan_rows'); errs = meta('read_errors')
+    src_mode = meta('source_mode', '')
     bad_days = json.loads(meta('bad_days', '[]') or '[]')
 
     if a.list_groups:
-        for g in idx.execute('SELECT * FROM %s ORDER BY n DESC' % grp_table):
-            print('%s  %-30s %6d 条  %s ~ %s' % (g['group_code'], (g['group_name'] or '-')[:30], g['n'],
-                  fmt(g['first_ts'], '%m-%d %H:%M'), fmt(g['last_ts'], '%m-%d %H:%M')))
-        return
+        handle_list_groups(idx, grp_table)
+        return None
 
     now = now_ts()
-    if a.since:
-        t0 = parse_when(a.since)
-    elif a.hours:
-        t0 = now - int(a.hours * 3600)
-    elif a.days:
-        t0 = now - int(a.days * 86400)
-    else:
-        t0 = now - 6 * 3600
-    t1 = parse_when(a.until) if a.until else now
-    span = max(60, t1 - t0)
+    t0, t1, span = resolve_report_time_window(a, now)
 
-    out = []
-    # ── 群变更提示（新入群 / 退群 / 回归 / 改名）─────────────────────────────
-    #  不排除任何群、不做分类——只把「跟你上次看的时候比变了什么」打在最前面。
-    state_lines = []
+    out: List[str] = []
+    state_lines: List[str] = []
     if not a.no_group_state and not a.c2c:
         try:
             import ntqq_group_state as GS
@@ -570,170 +837,257 @@ def main():
         if state_lines:
             out.append('')
 
-    out.append('# QQ 私聊报告' if a.c2c else '# QQ 群聊报告')
+    src_mode_label = {'sql': '全盘解密（默认/快）', 'stream': '按需解密（备选/慢）', 'snap': '一致快照'}.get(src_mode, src_mode or '未记录')
+    if a.member:
+        out.append('# QQ 群友发言专报 · %s' % a.member)
+    else:
+        out.append('# QQ 私聊报告' if a.c2c else '# QQ 群聊报告')
     out.append('')
-    out.append('> **数据截止 %s**（索引构建于 %s，距现在 %d 分钟；本次扫描 %s 行，读取错误 %s 次）'
-               % (fmt(cutoff, '%Y-%m-%d %H:%M:%S'), fmt(built, '%Y-%m-%d %H:%M:%S'),
-                  int((now - cutoff) / 60) if cutoff else -1, scan_rows, errs))
+
     if bad_days and not a.c2c:
-        out.append('> ⚠ 数据缺口：有 %d 个「群-日」读取失败被跳过：%s'
-                   % (len(bad_days), ', '.join('%s@%s' % (g, d) for g, d in bad_days[:12])))
-    out.append('')
-    out.append('- 查询窗口: %s ~ %s' % (fmt(t0, '%Y-%m-%d %H:%M'), fmt(t1, '%Y-%m-%d %H:%M')))
-    cur_n = idx.execute('SELECT COUNT(*) FROM %s WHERE ts>=? AND ts<=?' % msg_table, (t0, t1)).fetchone()[0]
-    prev_n = idx.execute('SELECT COUNT(*) FROM %s WHERE ts>=? AND ts<?' % msg_table, (t0 - span, t0)).fetchone()[0]
-    out.append('- 窗口内总消息 %d 条；上一个等长窗口 %d 条；趋势 %s（%+d）'
-               % (cur_n, prev_n, '↑' if cur_n > prev_n else ('↓' if cur_n < prev_n else '→'), cur_n - prev_n))
-    out.append('')
-    result = {'cutoff_ts': cutoff, 'window': [t0, t1], 'groups': []}
+        out.append('> ⚠ **数据缺口**：以下日期解密读取受损，可能遗漏消息：%s'
+                   % ', '.join(d.replace('group_msg_', '') for d in bad_days))
+        out.append('>   （可能是这几天 QQ 写入非常活跃。其余日期完整。）')
+        out.append('')
+
+    if not a.member:
+        out.append('- 报告窗口：`%s ~ %s`（共 %s）' % (fmt(t0, '%Y-%m-%d %H:%M'), fmt(t1, '%Y-%m-%d %H:%M'),
+                                                ('%g 小时' % (span / 3600)) if span < 86400 else ('%g 天' % (span / 86400))))
+        cutoff_warn = ''
+        if cutoff and (t1 - cutoff) > 300:
+            cutoff_warn = '  ⚠ **数据截止比窗口早 %d 分钟**（WAL 尚未落盘，最新一小段可能未进入索引）' % ((t1 - cutoff) // 60)
+        out.append('- 数据截止：`%s`（索引构建于 `%s`）%s' % (fmt(cutoff, '%Y-%m-%d %H:%M') if cutoff else '未知',
+                                                    fmt(built, '%m-%d %H:%M') if built else '未知',
+                                                    cutoff_warn))
+        out.append('- 数据来源：`%s`（扫描 %s 行%s）' % (src_mode_label, scan_rows,
+                                                ('，跳过 %s 损坏行' % errs) if int(errs or 0) else ''))
+
+    result = {'t0': t0, 't1': t1, 'groups': [], 'cutoff_ts': cutoff, 'built_at': built}
+    html_mode = 'digest'
+    html_extra = {}
+    prepared = []
+    allrows = []
+    ANON = {}
+
+    win_str = '%s ~ %s' % (fmt(t0, '%Y-%m-%d %H:%M'), fmt(t1, '%Y-%m-%d %H:%M'))
+    cut_str = fmt(cutoff, '%Y-%m-%d %H:%M') if cutoff else '未知'
+    meta_info = {
+        'title': ('QQ 私聊报告' if a.c2c else 'QQ 群聊报告') if not a.member else ('QQ 群友发言专报 · %s' % a.member),
+        'window_text': win_str,
+        'window_str': win_str,
+        'span_text': ('%g 小时' % (span / 3600)) if span < 86400 else ('%g 天' % (span / 86400)),
+        'cutoff_text': cut_str,
+        'cutoff_str': cut_str,
+        'built_text': fmt(built, '%m-%d %H:%M') if built else '未知',
+        'src_mode': src_mode_label,
+        'scan_rows': scan_rows,
+        'read_errors': errs,
+        'is_c2c': bool(a.c2c),
+        'anonymized': bool(a.anonymize),
+        'class_mode': bool(a.class_mode),
+        'bad_days': bad_days,
+        'state_lines': [(scrub(ln.lstrip('> ').strip()) if a.anonymize else ln.lstrip('> ').strip()) for ln in state_lines],
+    }
 
     if a.ask:
-        a_t0, label = parse_time_hint(a.ask, a.days or 7)
-        if a.hours:
-            a_t0 = now - int(a.hours * 3600); label = '近 %g 小时' % a.hours
-        if a.days:
-            a_t0 = now - int(a.days * 86400); label = '近 %g 天' % a.days
+        a_t0, label = parse_time_hint(a.ask, a.days if a.days is not None else 7)
+        if a.hours is not None:
+            a_t0 = now - int(max(0.0, a.hours) * 3600); label = '近 %g 小时' % a.hours
+        if a.days is not None:
+            a_t0 = now - int(max(0.0, a.days) * 86400); label = '近 %g 天' % a.days
         cand = resolve_group(idx, a.ask, grp_table=grp_table)
         gcodes = None; gdesc = '全部私聊' if a.c2c else '全部群'
         if a.group:
             picked = []
             for s in a.group:
-                for r in idx.execute('SELECT group_code, group_name FROM %s' % grp_table):
+                for r in idx.execute('SELECT group_code, group_name FROM "%s"' % grp_table):
                     if str(r[0]) == s or (r[1] and s in r[1]):
                         picked.append(r[0])
             if picked:
                 gcodes = list(dict.fromkeys(picked))
                 gdesc = '、'.join(str(c) for c in gcodes)
-        elif cand and cand[0][0] >= 5 and (len(cand) == 1 or cand[0][0] >= cand[1][0] + 2):
-            gcodes = [cand[0][1]]; gdesc = cand[0][2]
-        kws, known, scored, dropped, nwin, arows = ask(
-            idx, a.ask, a_t0, t1, gcodes, msg_table=msg_table, grp_table=grp_table)
-        meta_map = {k: v for k, v in idx.execute('SELECT key, value FROM meta')}
-        built = int(meta_map.get('built_at') or 0)
-        age = now - built if built else 0
-        if any(k in a.ask for k in ('刚刚', '刚才', '现在', '今天')) and age > 600:
-            out.append('> ⚠️ **索引是 %d 分钟前建的，不是实时的。**'
-                       '你问的是「刚刚/今天」，最新消息可能还没进索引——'
-                       '**先重跑 ntqq_build.py 再回答**，否则可能漏掉。' % (age // 60))
-            out.append('')
+        elif cand:
+            gcodes = [c for c, _ in cand[:2]]
+            gdesc = '、'.join(n or str(c) for c, n in cand[:2])
+
+        ask_limit = a.max_msgs if msgs_given else 40
+        kws, known, scored, _dropped, _n_total, raw_ask_rows = ask(
+            idx, a.ask, a_t0, t1, group_codes=gcodes, limit=ask_limit,
+            msg_table=msg_table, grp_table=grp_table
+        )
+        ctx_n = max(0, int(getattr(a, 'ctx', 3) or 0))
+        ask_anon = build_anon(idx, set(gcodes or []), msg_table=msg_table) if a.anonymize else {}
+        hits = []
+        for _score, _cnt, _ts, r, _hit_kws, row_idx in scored[:ask_limit]:
+            gc = r['group_code']
+            before = []
+            after = []
+            if ctx_n > 0:
+                b_i = row_idx - 1
+                while b_i >= 0 and len(before) < ctx_n and raw_ask_rows[b_i]['group_code'] == gc:
+                    if (raw_ask_rows[b_i]['text'] or '').strip():
+                        before.append(raw_ask_rows[b_i])
+                    b_i -= 1
+                before.reverse()
+                a_i = row_idx + 1
+                while a_i < len(raw_ask_rows) and len(after) < ctx_n and raw_ask_rows[a_i]['group_code'] == gc:
+                    if (raw_ask_rows[a_i]['text'] or '').strip():
+                        after.append(raw_ask_rows[a_i])
+                    a_i += 1
+            r_d = _sanitize_row_dict(r, ask_anon, a.anonymize)
+            r_d['before'] = [_sanitize_row_dict(x, ask_anon, a.anonymize) for x in before]
+            r_d['after'] = [_sanitize_row_dict(x, ask_anon, a.anonymize) for x in after]
+            hits.append(r_d)
+
+        html_mode = 'ask'
+        q_clean = ' / '.join(kws[:10]) if kws else a.ask
         out.append('## 提问: %s' % a.ask)
+        out.append('- 解析范围: `%s` (%s)' % (gdesc, label))
+        out.append('- 关键词: `%s`' % q_clean)
+        out.append('- 命中消息: **%d 条**' % len(hits))
         out.append('')
-        out.append('- 解析出的时间范围: **%s**（%s ~ %s）' % (label, fmt(a_t0, '%m-%d %H:%M'), fmt(t1, '%m-%d %H:%M')))
-        out.append('- 解析出的对象: **%s**' % gdesc if a.c2c else '- 解析出的群: **%s**' % gdesc)
-        if cand:
-            out.append('- 候选（分数）: %s' % '、'.join('%s(%d)' % (n, s) for s, c, n in cand))
-        out.append('- 窗口内消息 %d 条，检索词 %d 个: %s' % (nwin, len(kws), ('、'.join(kws) if kws else '（无）')))
-        if dropped:
-            out.append('- 被当背景噪音剔除的高频词: %s' % '、'.join(dropped[:12]))
-        if known:
-            out.append('- 词库里认识的词: %s' % '、'.join(known))
-        out.append('')
-        strong = [x for x in scored if x[0] >= 0.45 and x[1] >= 2]
-        if strong:
-            out.append('**结论：是。命中 %d 条，其中强相关 %d 条。**' % (len(scored), len(strong)))
-        elif scored:
-            out.append('**结论：有沾边的 %d 条，但没有强相关的（可能不是你要问的那件事）。**' % len(scored))
+        if not hits:
+            out.append('> 没有找到相关记录。你可以尝试：')
+            out.append('> - 换用更简短的关键词，比如用「报销」替代「怎么报销发票」；')
+            out.append('> - 用 `--group <群号/群名>` 指定要查的群；')
+            out.append('> - 用 `--days 30` 放大时间范围。')
         else:
-            out.append('**结论：没有。**在解析出的时间范围和群里，**一条相关消息都没找到。**')
-        out.append('')
-        if gcodes and not strong:
-            _, _, other, _, _, _ = ask(idx, a.ask, a_t0, t1, None, msg_table=msg_table, grp_table=grp_table)
-            other = [x for x in other if x[3]['group_code'] not in gcodes and x[0] >= 0.30 and x[1] >= 2][:10]
-            if other:
-                out.append('> ⚠️ 但**其他群**里有 %d 条内容相近，可能是你记错群了：' % len(other))
-                out.append('')
-                for cov, kn, tsx, r, hit, _i in other[:10]:
-                    t = (r['text'] or '').replace(chr(10), ' ⏎ ')
-                    if len(t) > 180:
-                        t = t[:180] + '…'
-                    out.append('- **%s** [%s] %s (相关度 %.2f)' % (fmt(tsx, '%m-%d %H:%M'),
-                                                               (r['group_name'] or r['group_code']), r['sender_name'], cov))
-                    out.append('  > ' + t)
-                out.append('')
-        shown = (strong or scored)[:a.max_msgs]
-        for cov, known_n, tsx, r, hit, idx_at in shown:
-            out.append('- **%s** [%s] %s (相关度 %.2f) ｜命中 %s' % (fmt(tsx, '%m-%d %H:%M'),
-                                                                 (r['group_name'] or r['group_code']),
-                                                                 r['sender_name'], cov, '/'.join(hit[:6])))
-            lo = max(0, idx_at - a.ctx)
-            hi = min(len(arows), idx_at + a.ctx + 1)
-            if a.ctx > 0 and (hi - lo) > 1:
-                out.append('  > **上下文（前后各 %d 条，★ 为命中的那条）:**' % a.ctx)
-                for j in range(lo, hi):
-                    rr = arows[j]
-                    tt = (rr['text'] or '').replace(chr(10), ' ⏎ ')
-                    if len(tt) > 220:
-                        tt = tt[:220] + '…'
-                    if not tt:
-                        continue
-                    out.append('  > %s %s %s: %s' % ('★' if j == idx_at else '·',
-                                                     fmt(rr['ts'], '%m-%d %H:%M'),
-                                                     rr['sender_name'], tt))
-            else:
-                tt = (r['text'] or '').replace(chr(10), ' ⏎ ')
-                out.append('  > ' + (tt[:260] + '…' if len(tt) > 260 else tt))
-        dist = Counter(x[3]['group_name'] for x in scored)
-        if dist:
+            byg = Counter((r.get('group_name') or str(r.get('group_code'))) for r in hits)
+            out.append('- 分布: ' + ', '.join('%s(%d)' % (k, v) for k, v in byg.most_common(5)))
             out.append('')
-            out.append('- 命中分布: ' + ', '.join('%s=%d' % (g or '-', c) for g, c in dist.most_common(12)))
-        result['ask'] = a.ask
-        result['ask_hits'] = len(scored)
-        text = chr(10).join(out)
-        if a.out:
-            with open(a.out, 'w', encoding='utf-8') as fh:
-                fh.write(text)
-            log('[out] %s' % a.out)
-        else:
+            ask_items = []
+            for r in hits:
+                g_disp = r.get('group_name') or str(r.get('group_code'))
+                out.append('### [%s] %s %s' % (g_disp, fmt(r['ts'], '%m-%d %H:%M'), r.get('sender_name') or '未知'))
+                for br in r['before']:
+                    out.append('  - *%s %s: %s*' % (fmt(br['ts'], '%H:%M'), br.get('sender_name') or '未知', (br.get('text') or '')[:120]))
+                out.append('  **%s**' % (r.get('text') or ''))
+                for ar in r['after']:
+                    out.append('  - *%s %s: %s*' % (fmt(ar['ts'], '%H:%M'), ar.get('sender_name') or '未知', (ar.get('text') or '')[:120]))
+                out.append('')
+                ask_items.append({
+                    'time': fmt(r['ts'], '%m-%d %H:%M'),
+                    'group': g_disp,
+                    'sender': r.get('sender_name') or '未知',
+                    'text': r.get('text') or '',
+                    'before': [{'time': fmt(x['ts'], '%H:%M'), 'sender': x.get('sender_name') or '未知', 'text': (x.get('text') or '')[:120]} for x in r['before']],
+                    'after': [{'time': fmt(x['ts'], '%H:%M'), 'sender': x.get('sender_name') or '未知', 'text': (x.get('text') or '')[:120]} for x in r['after']],
+                })
+            html_extra = {
+                'query': a.ask,
+                'scope': gdesc,
+                'time_label': label,
+                'matched_count': len(hits),
+                'summary_cards': [
+                    {'label': '提问内容', 'value': a.ask[:18] + ('...' if len(a.ask) > 18 else ''), 'sub': q_clean},
+                    {'label': '检索范围', 'value': gdesc[:16] + ('...' if len(gdesc) > 16 else ''), 'sub': label},
+                    {'label': '命中消息', 'value': '%d 条' % len(hits), 'sub': '涉及 %d 个会话' % len(byg)},
+                ],
+                'items': ask_items,
+            }
+
+        result['ask'] = {'q': a.ask, 'scope': gdesc, 'label': label, 'n': len(hits)}
+        text = '\n'.join(out)
+        if a.anonymize:
+            text = scrub(text)
+        if md_out:
+            with open(md_out, 'w', encoding='utf-8') as f:
+                f.write(text)
+            log('[out] %s (%d 字符)' % (md_out, len(text)))
+        elif not html_out:
             print(text)
-        return
+
+        if html_out:
+            try:
+                from ntqq_html import build_generic_payload, render_html_report
+                p = build_generic_payload('ask', meta_info, text, extra=html_extra)
+                html_str = render_html_report(p)
+                with open(html_out, 'w', encoding='utf-8') as f:
+                    f.write(html_str)
+                log('[html] %s (%.1f KB)' % (html_out, len(html_str.encode('utf-8')) / 1024.0))
+            except Exception as e:
+                log_warn('[html] 生成提问可视化简报失败: %r' % e)
+        return result
 
     if a.media_list:
-        mrows = idx.execute('SELECT * FROM media WHERE ts>=? AND ts<=? ORDER BY ts', (t0, t1)).fetchall()
-        want = None
-        if not a.group and a.class_mode:
-            cfgp = os.path.join(APP, 'config.json')
-            want = set(int(x) for x in json.load(open(cfgp, encoding='utf-8')).get('class_groups', []))
-        elif a.group:
-            want = set()
-            allg = [r[0] for r in idx.execute('SELECT group_code FROM groups')]
-            for s in a.group:
-                for gcode in allg:
-                    if str(gcode) == s or s in str(gcode):
-                        want.add(gcode)
-        if want is not None:
-            mrows = [m for m in mrows if m['group_code'] in want]
-        T = chr(9)
-        with open(a.media_list, 'w', encoding='utf-8') as fh:
-            fh.write(T.join(['msg_id', 'ts', 'group_code', 'group_name', 'sender', 'md5', 'size']) + chr(10))
-            for m in mrows:
-                fh.write(T.join([str(m['msg_id']), str(m['ts']), str(m['group_code']),
-                                 (m['group_name'] or ''), (m['sender_name'] or ''),
-                                 (m['md5'] or ''), str(m['declared_size'] or 0)]) + chr(10))
-        log('[media] %d 张候选 -> %s' % (len(mrows), a.media_list))
-        return
+        p = a.media_list
+        with open(p, 'w', encoding='utf-8') as f:
+            f.write('msg_id\tts\tday\tgroup_code\tgroup_name\tsender_name\tdeclared_size\tmd5\thost\tpath\n')
+            for r in idx.execute(
+                'SELECT msg_id, ts, day, group_code, group_name, sender_name, declared_size, md5, host, path '
+                'FROM media WHERE ts>=? AND ts<=? ORDER BY ts', (t0, t1)
+            ):
+                f.write('\t'.join(str(r[k] or '') for k in (
+                    'msg_id', 'ts', 'day', 'group_code', 'group_name', 'sender_name', 'declared_size', 'md5', 'host', 'path'
+                )) + '\n')
+        log('[media] 候选写入 %s' % p)
+
+    cfg_class_groups = set()
+    try:
+        with open(os.path.join(APP, 'config.json'), encoding='utf-8') as fh:
+            cfg_class_groups = set(int(x) for x in json.load(fh).get('class_groups', []) if str(x).isdigit())
+    except Exception:
+        cfg_class_groups = set()
 
     if a.search:
+        html_mode = 'search'
         rows = search_messages(idx, a.search, t0, t1, msg_table=msg_table)
+        s_anon = build_anon(idx, {r['group_code'] for r in rows}, msg_table=msg_table) if a.anonymize else {}
+        if a.anonymize:
+            for i_lbl, gc_lbl in enumerate(sorted({r['group_code'] for r in rows}), 1):
+                ANON_LABELS[gc_lbl] = ('私聊%d' if a.c2c else '群%d') % i_lbl
         conv = [r for r in rows if r['kind'] not in SYS_KINDS]
-        out.append('## 关键词命中: %r —— %d 条（有效对话 %d 条）' % (a.search, len(rows), len(conv)))
+        out.append('## 关键词: %r （共 %d 条，有效对话 %d 条）' % (a.search, len(rows), len(conv)))
         out.append('')
-        names = {r['group_code']: r['group_name'] for r in rows}
+        names = {r['group_code']: (code_label(r['group_code']) if a.anonymize else r['group_name']) for r in rows}
         byg = Counter(r['group_code'] for r in rows)
-        out.append('- 分布: ' + ', '.join('%s(%s)=%d' % (names.get(c) or '-', c, v) for c, v in byg.most_common(20)))
+        out.append('- 分布: ' + ', '.join('%s(%s)=%d' % (names.get(c) or '-', code_label(c), v) for c, v in byg.most_common(20)))
         out.append('')
+        s_items = []
         for r in rows[:a.max_msgs]:
-            out.append('%s [%s] %s: %s' % (fmt(r['ts'], '%m-%d %H:%M'), names.get(r['group_code']) or r['group_code'],
-                                           r['sender_name'], (r['text'] or '')[:200]))
+            rd = _sanitize_row_dict(r, s_anon, a.anonymize)
+            g_disp = names.get(r['group_code']) or code_label(r['group_code'])
+            out.append('%s [%s] %s: %s' % (fmt(rd['ts'], '%m-%d %H:%M'), g_disp,
+                                           rd.get('sender_name') or '未知', (rd.get('text') or '')[:200]))
+            s_items.append({
+                'time': fmt(rd['ts'], '%m-%d %H:%M'),
+                'sender': '%s [%s]' % (rd.get('sender_name') or '未知', g_disp),
+                'kind': rd.get('kind') or 'text',
+                'text': (rd.get('text') or '')[:360],
+                'is_notice': False,
+            })
         result['n'] = len(rows)
+        html_extra = {
+            'summary_cards': [
+                {'label': '检索关键词', 'value': a.search, 'sub': 'FTS5 全文 + 子串匹配'},
+                {'label': '命中消息数', 'value': '%d 条' % len(rows), 'sub': '其中有效对话 %d 条' % len(conv)},
+                {'label': '涉及群聊数', 'value': '%d 个' % len(byg), 'sub': ''},
+            ],
+            'items': s_items,
+        }
+    elif a.member:
+        html_mode = 'member'
+        mres = member_report(idx, out, a.member, t0, t1,
+                             group_spec=a.group, exact=a.exact, ctx=a.ctx,
+                             max_lines=(a.max_msgs if msgs_given else 0),
+                             all_matches=a.all_matches,
+                             msg_table=msg_table, grp_table=grp_table)
+        result['member'] = mres
+        html_extra = {
+            'summary_cards': [
+                {'label': '目标群友', 'value': a.member, 'sub': '精确匹配' if a.exact else '昵称子串匹配'},
+                {'label': '命中昵称数', 'value': '%d 个' % mres.get('matched', 0), 'sub': ''},
+                {'label': '累计发言量', 'value': '%d 条' % mres.get('n', 0), 'sub': ''},
+            ],
+            'items': [],
+        }
     else:
         if a.class_mode and not a.c2c:
-            cfg = json.load(open(os.path.join(APP, 'config.json'), encoding='utf-8'))
-            cg = [int(x) for x in cfg.get('class_groups', [])]
+            cg = sorted(cfg_class_groups)
             if not a.group and cg:
                 a.group = [str(x) for x in cg]
         if a.group:
-            # 显式点名的群尊重用户意图，不过滤
-            allg = idx.execute('SELECT group_code, group_name FROM %s ORDER BY group_code' % grp_table).fetchall()
+            allg = idx.execute('SELECT group_code, group_name FROM "%s" ORDER BY group_code' % grp_table).fetchall()
             targets = []
             for s in a.group:
                 s = s.strip()
@@ -742,70 +1096,257 @@ def main():
                         if (r['group_code'], r['group_name']) not in targets:
                             targets.append((r['group_code'], r['group_name']))
             if not targets:
-                log('未找到匹配的对象，用 --list-groups 查看。'); return
+                log('未找到匹配的对象（--list-groups 可查看全部）')
+                return None
         else:
             targets = [(r['group_code'], r['group_name']) for r in idx.execute(
-                'SELECT group_code, group_name FROM %s WHERE last_ts>=? ORDER BY n DESC' % grp_table, (t0,))]
+                'SELECT group_code, group_name FROM "%s" WHERE last_ts>=? ORDER BY n DESC' % grp_table, (t0,))]
 
         ANON = build_anon(idx, set(c for c, _ in targets), msg_table=msg_table) if a.anonymize else {}
         if a.anonymize:
             for i, (c, _n) in enumerate(targets, 1):
                 ANON_LABELS[c] = ('私聊%d' if a.c2c else '群%d') % i
 
-        prepared = []
         for code, name in targets:
-            rows = idx.execute('SELECT * FROM %s WHERE group_code=? AND ts>=? AND ts<=? ORDER BY ts' % msg_table,
+            rows = idx.execute('SELECT * FROM "%s" WHERE group_code=? AND ts>=? AND ts<=? ORDER BY ts' % msg_table,
                                (code, t0, t1)).fetchall()
             if not rows:
                 continue
             nconv = sum(1 for r in rows if r['kind'] not in SYS_KINDS)
             if nconv < a.min_conv:
                 continue
-            prev = idx.execute('SELECT COUNT(*) FROM %s WHERE group_code=? AND ts>=? AND ts<?' % msg_table,
+            prev = idx.execute('SELECT COUNT(*) FROM "%s" WHERE group_code=? AND ts>=? AND ts<?' % msg_table,
                                (code, t0 - span, t0)).fetchone()[0]
             prepared.append((nconv, len(rows), code, name, rows, prev))
         prepared.sort(key=lambda x: -x[0])
-        out.append('- 有实际对话的%s **%d 个**' % ('联系人' if a.c2c else '群', len(prepared)))
+        cur_total = sum(x[1] for x in prepared)
+        prev_total = sum(x[5] or 0 for x in prepared)
+        meta_info['cur_n'] = cur_total
+        meta_info['prev_n'] = prev_total
+        meta_info['delta'] = cur_total - prev_total
+
+        out.append('- 发生真实对话的%s **%d 个**' % ('联系人' if a.c2c else '群', len(prepared)))
         out.append('')
         if prepared:
-            out.append('| %s | 有效对话 | 总消息 | 参与 | 最后一条 |' % ('联系人' if a.c2c else '群'))
+            out.append('| %s | 有效对话 | 总消息 | 人数 | 最后一条 |' % ('联系人' if a.c2c else '群'))
             out.append('|---|---|---|---|---|')
             for nconv, ntot, code, name, rows, _ in prepared:
                 np = len(set(r['sender_name'] for r in rows if r['sender_name'] not in ('系统', '未知')))
-                out.append('| %s (%s) | %d | %d | %d | %s |' % (name or '-', code_label(code), nconv, ntot, np,
+                disp_name = code_label(code) if a.anonymize else (name or '-')
+                out.append('| %s (%s) | %d | %d | %d | %s |' % (disp_name, code_label(code), nconv, ntot, np,
                                                            fmt(max(r['ts'] for r in rows), '%m-%d %H:%M')))
             out.append('')
         if not a.no_focus and not a.c2c:
-            allrows = []
             for _, _, _, _, rows, _ in prepared:
                 allrows.extend(rows)
             fb = focus_block(allrows, top=(60 if a.class_mode else 25), anon=ANON)
             if fb:
                 out.append(fb)
                 if a.class_mode:
-                    out.append('> 上表只列「重要度 >= 2」的消息；下面是逐群详述。')
+                    out.append('> （上表只收录重要通知 / 转发 >= 2条的消息群组）')
                     out.append('')
-        for nconv, ntot, code, name, rows, prev in prepared:
-            txt, _ = block(code, name, rows, a.max_msgs, a.show_media, prev, a.brief, anon=ANON.get(code))
+
+        def _render_single_group(item):
+            nconv, ntot, code, name, rows, prev = item
+            disp_name = code_label(code) if a.anonymize else name
+            if getattr(a, 'structured', False):
+                from ntqq_segmenter import ConversationSegmenter
+                from ntqq_report_schema import build_structured_report, render_markdown
+                dict_rows = [_sanitize_row_dict(r, ANON, a.anonymize) for r in rows]
+                segmenter = ConversationSegmenter()
+                clusters = segmenter.segment_messages(dict_rows)
+                rep = build_structured_report(dict_rows, clusters, disp_name or f"群_{code}", code)
+                txt = render_markdown(rep)
+                extra = clusters
+            else:
+                txt, _ = block(code, disp_name, rows, a.max_msgs, a.show_media, prev, a.brief, anon=ANON.get(code))
+                extra = None
+            g_meta = {
+                'code': code_label(code) if a.anonymize else code,
+                'name': disp_name,
+                'conv': nconv,
+                'n': ntot,
+                'first': min(r['ts'] for r in rows),
+                'last': max(r['ts'] for r in rows),
+            }
+            return (txt, g_meta, extra)
+
+        if len(prepared) > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            workers = min(8, os.cpu_count() or 4)
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                rendered_groups = list(executor.map(_render_single_group, prepared))
+        else:
+            rendered_groups = [_render_single_group(item) for item in prepared]
+
+        for txt, g_meta, extra in rendered_groups:
             out.append(txt)
-            result['groups'].append({'code': code, 'name': name, 'conv': nconv, 'n': ntot,
-                                     'first': min(r['ts'] for r in rows), 'last': max(r['ts'] for r in rows)})
+            result['groups'].append(g_meta)
+            if extra is not None and getattr(a, 'structured', False):
+                try:
+                    from ntqq_summary_tree import build_and_save_micro_digests
+                    build_and_save_micro_digests(idx, extra)
+                except Exception as e:
+                    log_debug('保存 micro_digests 异常: %s' % e)
+
+        sanitized_all = [_sanitize_row_dict(r, ANON, a.anonymize) for item in prepared for r in item[4]]
+
+        inc_links = getattr(a, 'links', False) or getattr(a, 'brief', False)
+        if inc_links:
+            from ntqq_links import extract_links_and_resources, format_links_markdown
+            links_extracted = extract_links_and_resources(sanitized_all)
+            if links_extracted:
+                out.append(format_links_markdown(links_extracted))
+
+        inc_actions = getattr(a, 'actions', False) or getattr(a, 'class_mode', False) or getattr(a, 'brief', False)
+        if inc_actions:
+            from ntqq_action_items import extract_action_items_and_decisions, format_action_items_markdown
+            act_data = extract_action_items_and_decisions(sanitized_all)
+            if act_data.get('actions') or act_data.get('decisions'):
+                out.append(format_action_items_markdown(act_data))
+
+        inc_social = getattr(a, 'social', False) or getattr(a, 'brief', False)
+        if inc_social:
+            from ntqq_social import build_social_graph, format_social_graph_markdown
+            soc_graph = build_social_graph(sanitized_all)
+            if soc_graph.get('nodes'):
+                out.append(format_social_graph_markdown(soc_graph))
+
+        if getattr(a, 'wrapped', False):
+            from ntqq_wrapped import build_chat_wrapped, format_wrapped_markdown
+            p_name = '群聊时光机'
+            wrapped_data = build_chat_wrapped(sanitized_all, period_name=p_name)
+            out.append(format_wrapped_markdown(wrapped_data))
+            if html_out:
+                html_mode = 'wrapped'
+                html_extra = wrapped_data
 
     text = '\n'.join(out)
+    if a.anonymize:
+        text = scrub(text)
     if len(text) > a.max_chars:
         text = text[:a.max_chars] + '\n\n...[已按 --max-chars 截断]\n'
-    if a.out:
-        with open(a.out, 'w', encoding='utf-8') as f:
+    if md_out:
+        with open(md_out, 'w', encoding='utf-8') as f:
             f.write(text)
-        log('[out] %s (%d 字符, %d 行)' % (a.out, len(text), text.count(chr(10))))
-    else:
+        log('[out] %s (%d 字符, %d 行)' % (md_out, len(text), text.count('\n')))
+    elif not html_out:
         print(text)
+
+    if html_out:
+        try:
+            from ntqq_html import build_digest_payload, build_generic_payload, render_html_report
+            if html_mode == 'digest':
+                payload = build_digest_payload(
+                    meta_info=meta_info,
+                    prepared=prepared,
+                    focus_rows=allrows,
+                    fmt_fn=fmt,
+                    kw_fn=keywords,
+                    anon_map=ANON,
+                    anon_unknown_fn=anon_unknown,
+                    mask_names_fn=mask_names,
+                    code_label_fn=code_label,
+                    scrub_fn=scrub,
+                    class_groups=cfg_class_groups,
+                    max_msgs=a.max_msgs,
+                    show_media=a.show_media,
+                    brief=a.brief,
+                    markdown_text=text,
+                )
+            else:
+                payload = build_generic_payload(html_mode, meta_info, text, extra=html_extra)
+            html_str = render_html_report(payload)
+            with open(html_out, 'w', encoding='utf-8') as f:
+                f.write(html_str)
+            log('[html] %s (%.1f KB)' % (html_out, len(html_str.encode('utf-8')) / 1024.0))
+
+            if allrows and not getattr(a, 'wrapped', False):
+                try:
+                    from ntqq_wrapped import build_chat_wrapped, render_wrapped_html
+                    wrapped_path = html_out.replace('简报', 'Wrapped') if '简报' in html_out else (os.path.splitext(html_out)[0] + '_wrapped.html')
+                    w_title = meta_info.get('window_str') or '本期简报'
+                    w_rows = [_sanitize_row_dict(r, ANON, a.anonymize) for r in allrows]
+                    w_data = build_chat_wrapped(w_rows, period_name=w_title)
+                    w_html = render_wrapped_html(w_data)
+                    with open(wrapped_path, 'w', encoding='utf-8') as wf:
+                        wf.write(w_html)
+                    log('[wrapped] 伴生全屏回顾报告已生成: %s' % wrapped_path)
+                except Exception as ex:
+                    log_debug('[wrapped] 伴生生成跳过: %s' % ex)
+        except Exception as e:
+            log_warn('[html] 生成可视化 HTML 简报失败: %r' % e)
+
+    if getattr(a, 'export', None) == 'obsidian' or getattr(a, 'obsidian_vault', None):
+        try:
+            from ntqq_obsidian import export_to_obsidian
+            from ntqq_links import extract_links_and_resources
+            from ntqq_action_items import extract_action_items_and_decisions
+            vault_dir = a.obsidian_vault or os.path.join(OUTPUT, 'obsidian')
+            for nconv, ntot, code, name, rows, _ in prepared:
+                obs_rows = [_sanitize_row_dict(r, ANON, a.anonymize) for r in rows]
+                disp_name = code_label(code) if a.anonymize else (name or str(code))
+                disp_id = str(code_label(code)) if a.anonymize else str(code)
+                conv = [r for r in obs_rows if r.get('kind') not in SYS_KINDS]
+                ts_list = [r['ts'] for r in obs_rows]
+                first_ts = min(ts_list) if ts_list else 0
+                last_ts = max(ts_list) if ts_list else 0
+                kws = [w for w, _ in keywords([r.get('text') for r in conv if r.get('text')], min_count=2, topk=10)]
+                act_res = extract_action_items_and_decisions(obs_rows)
+                links_res = extract_links_and_resources(obs_rows)
+                dialogues = [
+                    {
+                        'sender': r.get('sender_name') or '群友',
+                        'time': fmt(r['ts'], '%H:%M'),
+                        'text': r.get('text') or ''
+                    }
+                    for r in conv[:30]
+                ]
+                obs_payload = {
+                    'title': f'QQ群聊简报 - {disp_name}',
+                    'group_id': disp_id,
+                    'group_name': disp_name,
+                    'date_str': fmt(last_ts, '%Y-%m-%d') if last_ts else '',
+                    'period_str': f"{fmt(first_ts, '%m-%d %H:%M')} ~ {fmt(last_ts, '%m-%d %H:%M')}" if first_ts else '',
+                    'total_messages': len(obs_rows),
+                    'active_members': len(set(r.get('sender_name') for r in conv if r.get('sender_name'))),
+                    'summary': f'统计时段内共收到 {len(obs_rows)} 条消息，产生 {len(conv)} 条有效对话。',
+                    'keywords': kws,
+                    'actions': act_res.get('actions', []),
+                    'decisions': act_res.get('decisions', []),
+                    'dialogues': dialogues,
+                    'links': links_res,
+                }
+                exported_path = export_to_obsidian(obs_payload, vault_dir)
+                log(f'[obsidian] 导出 Obsidian 笔记: {exported_path}')
+        except Exception as e:
+            log_warn(f'[obsidian] 导出异常: {e}')
+
     if a.json:
         result['text'] = text
+        if html_out:
+            result['html'] = html_out
         with open(a.json, 'w', encoding='utf-8') as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
+
+    return result
+
+
+def main():
+    ap = build_argument_parser()
+    a = ap.parse_args()
+    run_report(a)
+
+
+def generate_structured_digest(group_code: int, rows: Optional[List[Dict[str, Any]]] = None, group_name: str = "") -> str:
+    """生成单群的模块 5 标准化 4 大板块可溯源报告 Markdown。"""
+    from ntqq_segmenter import ConversationSegmenter
+    from ntqq_report_schema import build_structured_report, render_markdown
+    segmenter = ConversationSegmenter()
+    clusters = segmenter.segment_messages(rows or [])
+    rep = build_structured_report(rows or [], clusters, group_name or f"群_{group_code}", group_code)
+    return render_markdown(rep)
 
 
 if __name__ == '__main__':
     main()
-
