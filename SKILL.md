@@ -281,7 +281,7 @@ python scripts\ntqq_group_state.py --left 123456789   # 手工补记一个已退
 行为夹具（8 个场景、19 条断言，含快照损坏防呆）：
 
 ```powershell
-python 'run/test_groups.py'
+python 'tests\test_groups.py'
 ```
 
 它把路径常量指到临时目录、自己造 `group_info.db` 夹具，**不碰真实登记表**。
