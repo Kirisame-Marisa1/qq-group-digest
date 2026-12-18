@@ -83,6 +83,8 @@ python scripts/ntqq_report.py --active --hours 6 --brief --out ../output/_tmp.md
 
 Windows 上建议用绝对路径调用解释器，并设 `PYTHONIOENCODING=utf-8`，避免中文乱码。
 
+完整配置键说明见 [docs/CONFIG.md](docs/CONFIG.md)。
+
 ### 目录布局
 
 脚本把产物都放在**数据根目录**下（`config.json` 的 `root` 指定，想放哪都行，只要可写）。
