@@ -9,7 +9,7 @@
 | 键 | 类型 | 默认值 | 作用 |
 |---|---|---|---|
 | `root` | string | `""`（空值：Windows 为 `D:/QQChatCache`，Linux/macOS 为 `~/.qqchatcache`） | 数据根目录，所有产物（`data/`、`keys/`、`media/`、`knowledge/`、`output/`、`run/`、`logs/`）都放在它下面。在 `ntqq_core` 模块 import 时求值，修改后需重开进程才生效。 |
-| `account` | string | `""` | QQ 号。用于拼 `<qq_data_dir>/<account>/nt_qq/...` 路径、定位 `nt_data/Pic` 图片缓存；`ntqq_key.py` 的 `db_dir()` 也优先用这里的 `account`，为空时才回退命令行 `--qq`。 |
+| `account` | string | `""` | QQ 号。用于拼 `<qq_data_dir>/<account>/nt_qq/...` 路径、定位 `nt_data/Pic` 图片缓存；`ntqq_key.py` 的 `db_dir()` 优先使用显式传入的 `--qq`，未传或为占位符时才回退这里的 `account`。 |
 | `qq_data_dir` | string | `""`（空值：`%USERPROFILE%\Documents\Tencent Files`） | QQ 数据目录。QQ 安装/数据目录不在默认盘时必填；`ntqq_core.qq_data_dir()` 每次调用时读取，默认值会展开 `%USERPROFILE%`，自定义路径支持 `~` 展开。兼容 GUI 的旧键 `account_root`（`qq_data_dir` 优先）。 |
 | `qq_exe` | string | `"C:/Program Files/Tencent/QQNT/QQ.exe"` | 本机 QQ 主程序路径。`ntqq_init.py` 探测不到时会回退到该默认值，并把探测结果写回 `config.json`；当前业务脚本不直接启动 QQ。 |
 | `index_days` | int | `30` | `ntqq_build.py` 未显式传 `--days` / `--window` 时的滚动索引天数。 |

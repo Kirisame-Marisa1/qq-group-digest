@@ -29,15 +29,18 @@ Tree X page Y cell Z: invalid page number ...
 ## 2. 索引与流式抽取设计
 
 `group_msg_table` 的主键 `40001` 是消息 ID，实测在同一时刻的消息 `rowid` 可能跳跃较大，不能假设全表严格递增。
-当前架构提供三档协同抽取方式（`ntqq_build.py`）：
+当前 `ntqq_build.py` 提供 `--source` 四种取值（默认 `auto`）：
 
-1. **`--source stream`（默认流式抽取）**：通过 `ntqq_slice.py` 直接在源库页面（含 `-wal` 安全快照 `ntqq_snapshot.py`）按页解密并逆序遍历 B-tree 叶子页（`40050` 时间戳），一旦连续超过安全余量超出时间窗即早停，避免将整个 4GB+ 库解密为明文再扫全表。
-2. **`--source wal` / `--source sql`（传统 SQL 回退）**：通过 `ntqq_decrypt.py` 逐页流式解密为明文副本后，以 keyset pagination（`rowid < last_rowid`）安全遍历并写入本地滚动索引 `index.db`。
-3. **滚动索引与 FTS5 同步**：`index.db` 在 `ntqq_db.py` 中维护 `messages` / `groups` / `c2c_messages` / `c2c_groups` / `media_ocr` / `micro_digests` 表，并通过 `PRAGMA recursive_triggers = ON` 与 FTS5 `AFTER INSERT/DELETE/UPDATE` 触发器保持 `messages_fts` 实时一致。
+1. **`--source stream`（倒序流式抽取）**：通过 `ntqq_slice.py` 直接打开加密源库文件，按页解密并逆序遍历 B-tree 叶子页（`40050` 时间戳），一旦连续超过安全余量超出时间窗即早停，避免将整个 4GB+ 库解密为明文再扫全表；初始化失败时自动回退经典全盘解密。`auto` 在指定时间窗口（`--days` / `--window`）时默认走此路径。
+2. **`--source sql`（经典全盘解密，回退路径）**：通过 `ntqq_decrypt.py`（默认用 `SafeDBSnapshot` 热拷贝源库及 `-wal` / `-shm`）逐页流式解密为明文副本后，以 keyset pagination（`rowid < last_rowid`）安全遍历并写入本地滚动索引 `index.db`。`auto` 在 `--window all` 或未指定窗口时走此路径。
+3. **`--source snap`（消费一致快照）**：不重新解密主库，直接消费已生成在 `data/plain/nt_msg.db` 的明文快照；该文件不存在或读不出库结构时会报错并要求重新生成。
+4. **滚动索引与 FTS5 同步**：`index.db` 在 `ntqq_db.py` 中维护 `messages` / `groups` / `c2c_messages` / `c2c_groups` / `media_ocr` / `micro_digests` 表，并通过 `PRAGMA recursive_triggers = ON` 与 FTS5 `AFTER INSERT/DELETE/UPDATE` 触发器保持 `messages_fts` 实时一致。
 
 ## 3. WAL 与一致性快照
 
-源库为 WAL 模式（文件头 offset 18/19 = 2）。`ntqq_snapshot.py` 在抽取前会短暂、只读地将 `nt_msg.db`、`nt_msg.db-wal`、`nt_msg.db-shm` 一并复制到独立临时工作目录后再解密分析，既绝不写入源库，也能覆盖尚未 checkpoint 回主库的最新消息；如遇短暂文件锁竞争则自动退避重试并在退出时清理临时快照。
+源库为 WAL 模式（文件头 offset 18/19 = 2）。经典解密路径（`ntqq_decrypt.py` 默认 `use_snapshot=True`）在抽取前由 `ntqq_snapshot.py` 的 `SafeDBSnapshot` 短暂、只读地将 `nt_msg.db`、`nt_msg.db-wal`、`nt_msg.db-shm` 一并复制到独立临时工作目录后再解密分析，既绝不写入源库，也能覆盖尚未 checkpoint 回主库的最新消息；如遇短暂文件锁竞争则自动退避重试并在退出时清理临时快照。
+
+注意：`--source stream` 走 `ntqq_slice.py` 直接读取源库主文件，不经过 `SafeDBSnapshot`，不包含尚未 checkpoint 到主库的 `-wal` 页；对完整性要求高时可显式使用 `--source sql`（解密前做 WAL 安全快照）或 `--source snap`。
 
 ## 4. 转发消息
 
@@ -80,7 +83,7 @@ Tree X page Y cell Z: invalid page number ...
 
 - **结构化分析管线**：`ntqq_normalizer.py`（消息降噪与刷屏折叠）→ `ntqq_segmenter.py`（话题分段）→ `ntqq_summary_tree.py`（微摘要树缓存）→ `ntqq_report_schema.py`（结构化与可溯源 `[Ref: #seq]` 简报）。
 - **扩展洞察模块**：`ntqq_links.py`（资源/外链与跟踪参数清洗）、`ntqq_action_items.py`（待办/决议雷达）、`ntqq_social.py`（群友互动拓扑）、`ntqq_wrapped.py`（Chat Wrapped 回顾）、`ntqq_obsidian.py`（Obsidian Vault 导出与路径穿越防护）。
-- **离线多视图 HTML（`ntqq_html.py` + `templates/digest_report.html`）**：通过 `<script type="application/json">` 安全序列化及基于 `data-action` 的事件委托渲染 5 种离线视图，防止消息正文注入脚本。
+- **离线多视图 HTML（`ntqq_html.py` + `scripts/templates/digest_report.html`）**：通过 `<script type="application/json">` 安全序列化及基于 `data-action` 的事件委托渲染 9 种离线视图（Claude 视窗、莫奈纸雕、Bento 看板、纸上日报、Markdown 原文，以及资源链接库、待办与决策、社交图谱、群聊 Wrapped），防止消息正文注入脚本。
 
 ## 7. 版本漂移
 
@@ -89,4 +92,4 @@ Tree X page Y cell Z: invalid page number ...
 1. 以 exit code 3 停止（**不产出任何总结**，避免基于错列瞎编）
 2. 写出 `run/schema_report.md`
 
-重新解析的判据见 `.agents/skills/qq-group-digest/SKILL.md` 第 7 节。
+重新解析的判据见 `SKILL.md` 第 7 节。
