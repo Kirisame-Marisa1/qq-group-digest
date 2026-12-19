@@ -79,6 +79,8 @@ DEFAULT_CONFIG = {
     "glossary_autoupdate": True,
     "include_c2c": False,
     "clean_plain_after_build": False,
+    "keep_plain": True,               # 构建后保留明文 nt_msg.db；false 时清理（示例配置为 false）
+    "media_cache_dir": "",            # 图片缓存目录；空 = <root>/media
 }
 
 

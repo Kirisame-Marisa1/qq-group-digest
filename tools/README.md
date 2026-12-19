@@ -25,6 +25,12 @@
 | **`coverage_check.py`** | **覆盖率达到 100% 了吗**（四口径交叉验证；验收看「大段缺口总长」= 0，默认排除已退群） | `python tools/coverage_check.py --days 11 --top 25` |
 | **`report_parity.py`** | **报告有没有漏行**：逐群比对「报告声明的总消息 / 末条时间 / 正文明细」与 `index.db` | `python tools/report_parity.py --dir <报告目录> --since '2026-10-01 00:00'` |
 
+**C. 文档与配置一致性**
+
+| 脚本 | 回答的问题 | 常用命令 |
+|---|---|---|
+| `check_docs.py` | 文档有没有和代码漂移（配置键、依赖、链接、SKILL 章节与路径、媒体链路关键词） | `python tools/check_docs.py` |
+
 ### 一键编排脚本（PowerShell）
 
 1. **准备阶段**（重建索引 → 生成合并后的全量缺口表 `injector/out/fill-plan.json`）：

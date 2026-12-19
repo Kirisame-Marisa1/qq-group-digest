@@ -92,6 +92,8 @@ python scripts/ntqq_report.py --active --hours 6 --brief --out ../output/_tmp.md
 
 Windows 上建议用绝对路径调用解释器，并设 `PYTHONIOENCODING=utf-8`，避免中文乱码。
 
+完整配置键说明见 [docs/CONFIG.md](docs/CONFIG.md)；维护与文档同步约定见 [docs/MAINTENANCE.md](docs/MAINTENANCE.md)。
+
 ### 目录布局
 
 脚本把产物都放在**数据根目录**下（`config.json` 的 `root` 指定，想放哪都行，只要可写）。
@@ -161,7 +163,7 @@ python scripts/ntqq_report.py --group <群号> --days 365 --wrapped --html ../ou
 # 可溯源结构化报告（4 大标准化板块：热点话题 Top N、重要资源归档、金句高光、活跃度微画像 + 精确 [Ref: #seq] 锚点）
 python scripts/ntqq_report.py --group <群号> --days 7 --structured --out ../output/digest_structured.md
 
-# 图片：本机已落盘的直接用，缺的按 md5 从 CDN 取
+# 图片：默认按 md5 走多媒体 CDN 取原图，失败回退本机 Pic / 旧 gchat（--prefer-local 可先查本机）
 python scripts/ntqq_media.py --groups <群号,群号> --days 30 --workers 4
 
 # 直接问一句话（自动解析时间 + 群名 + 关键词，IDF 加权打分）
@@ -232,12 +234,13 @@ python tools/purge_filled.py                                                  # 
 - **社交互动拓扑与群聊时光机（`ntqq_social.py` / `ntqq_wrapped.py`）**：计算 `@` 互动、引用回复与轮转对话；生成年度/阶段 Chat Wrapped 回忆录与独立 HTML 故事卡片。
 
 ### 报告层
-- **零依赖交互式 HTML 可视化简报（`ntqq_html.py`）**：传 `--out <path>.md`（或 `--html <path>.html`）时自动同目录生成纯本地离线单文件 `.html` 可视化简报（GUI 亦支持一键打开），内置五种精美视图一键切换：
+- **零依赖交互式 HTML 可视化简报（`ntqq_html.py`）**：传 `--out <path>.md`（或 `--html <path>.html`）时自动同目录生成纯本地离线单文件 `.html` 可视化简报（GUI 亦支持一键打开），内置九种离线视图一键切换：
   - **✨ Claude 风格视窗（Claude Artifact View）**：基于 Anthropic 品牌色彩与排版美学（暖象牙白 `#FAF9F5`、赤陶珊瑚色 `#D97757`、板岩蓝 `#6A9BCC`、灰绿 `#788C5D` 与经典衬线标题），采用双栏 Artifacts 布局。左侧导航轨提供群聊切换、议题直达与群友画像，右侧画布呈现时段话题叙事、对话气泡流、高光金句与完整阅读体验。
   - **🌸 莫奈纸雕视图（Maison des Mots Art Direction）**：基于 BaxterL/maison-des-mots 法式洛可可纸雕与手账拼贴美学（奶白 `#FBF9F4`、墨蓝 `#1E2748`、银蓝 `#BFC8E0`、雾蓝 `#DCE2F1` 与藕粉 `#E8C9D0`），模切白边 + 1px 细墨蓝线纸质感、四角花角、复古公报报头（Gazette Masthead）、右缘模切书签导航（01 重点信笺、02 各群信札、03 名册档案、04 晨昏时序）、和纸胶带、章节信札与火漆印章盖印交互。
   - **🍱 Bento 交互看板**：顶部 5 宫格指标卡、📌 重点雷达（`@全体` / 通知 / 班群 / 转发）、多群标签筛选与实时搜索、24 小时活跃柱状图、**时段话题自动聚类卡片 + 可展开原生 QQ 聊天气泡**、高光金句卡片、以及**群友画像榜**（自动打标 `👑 榜一担当` / `🌙 深夜夜猫子` / `📢 情报转发员` / `📝 长文输出王` / `💬 接梗互动王` / `🎯 话题焦点`）
   - **📰 纸上日报视图**：双栏报纸排版风格，适合晨间速读与打印导出 PDF
   - **📄 Markdown 原文视图**：支持一键复制完整 Markdown 原文
+  - **🔗 资源链接库 / 📋 待办与决策 / 🕸️ 社交图谱 / 🎁 群聊 Wrapped**：四个专题视图，对应生态分析模块的结果展示
 - **Claude & 莫奈双美学 GUI 客户端与内置阅读视窗（`gui_app.py`）**：
   - 界面全面重构为 Anthropic 暖色极简设计体系（暖象牙白底色、赤陶珊瑚色核心操作按钮、圆角卡片与精巧边框）
   - 新增 **`📖 Claude 视窗` 与 `🌸 莫奈纸雕视窗`**：桌面端原生内置独立阅读窗口（`ClaudeReaderWindow`），支持在 Claude 暖调与莫奈法式纸雕风格间一键实时切换，左侧群列表导航 + 实时搜索，右侧沉浸速读画布，支持一键在浏览器中打开对应沉浸视图（`?view=monet` / `?view=claude`）与一键复制 Markdown。
@@ -275,7 +278,7 @@ python tools/purge_filled.py                                                  # 
 
 ## 给 AI Agent 用
 
-仓库里的 [SKILL.md](.agents/skills/qq-group-digest/SKILL.md) 是一份可直接放进 Agent 技能目录的说明，
+仓库里的 [SKILL.md](SKILL.md) 是一份可直接放进 Agent 技能目录的说明，
 定义了铁律（必须声明数据截止时间、取不到就明说、图片必须报覆盖率）、
 标准流程、输出格式、以及 QQ 版本升级后如何重新解析私有表结构。
 

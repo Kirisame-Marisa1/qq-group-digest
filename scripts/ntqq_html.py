@@ -132,14 +132,15 @@ def _extract_focus_items(allrows, class_groups, fmt_fn, kw_fn, anon_map=None,
     for s, ts, r, is_cls, tags in scored[:top]:
         gcode = r['group_code']
         gm = anon_map.get(gcode, {})
+        glabel = str(code_label_fn(gcode) if code_label_fn else gcode)
+        text_gm = dict(gm)
+        if r['group_name']:
+            text_gm[r['group_name']] = glabel
         who = (anon_unknown_fn(r['sender_name'] or '', gm) if (use_anon and anon_unknown_fn) else r['sender_name']) or '未知'
-        txt = (mask_names_fn(r['text'] or '', gm) if (use_anon and mask_names_fn) else (r['text'] or '')).strip()
+        txt = (mask_names_fn(r['text'] or '', text_gm) if (use_anon and mask_names_fn) else (r['text'] or '')).strip()
         if len(txt) > 500:
             txt = txt[:500] + '…'
-        glabel = str(code_label_fn(gcode) if code_label_fn else gcode)
-        gname = r['group_name'] or glabel
-        if use_anon and mask_names_fn:
-            gname = mask_names_fn(gname, gm)
+        gname = glabel if use_anon else (r['group_name'] or glabel)
         items.append({
             'score': s,
             'ts': ts,
@@ -333,19 +334,22 @@ def build_digest_payload(meta_info, prepared, focus_rows, fmt_fn, kw_fn,
     for g_idx, (nconv, ntot, code, raw_name, rows, prev) in enumerate(prepared, 1):
         gm = anon_map.get(code, {})
         use_anon = is_anon or bool(gm)
+        g_label = _code_lbl(code)
+        text_gm = dict(gm)
+        if raw_name:
+            text_gm[raw_name] = g_label
 
         def nm(x, _gm=gm, _ua=use_anon):
             if not x:
                 return '未知'
             return anon_unknown_fn(x, _gm) if (_ua and anon_unknown_fn) else x
 
-        def mk(text, _gm=gm, _ua=use_anon):
+        def mk(text, _gm=text_gm, _ua=use_anon):
             if not text:
                 return ''
             return mask_names_fn(text, _gm) if (_ua and mask_names_fn) else text
 
-        g_label = _code_lbl(code)
-        if meta_norm.get('anonymized'):
+        if is_anon:
             g_name = g_label
         else:
             g_name = raw_name or g_label
@@ -517,9 +521,12 @@ def build_digest_payload(meta_info, prepared, focus_rows, fmt_fn, kw_fn,
     top_spk = global_speakers[0] if global_speakers else None
 
     sanitized_rows_for_extract = []
-    for _, _, code, _, r_list, _ in prepared:
+    for _, _, code, raw_name, r_list, _ in prepared:
         gm = anon_map.get(code, {})
         use_anon = is_anon or bool(gm)
+        text_gm = dict(gm)
+        if raw_name:
+            text_gm[raw_name] = _code_lbl(code)
         for r in r_list:
             r_dict = dict(r) if hasattr(r, 'keys') else (r if isinstance(r, dict) else {})
             sname = r_dict.get('sender_name') or ''
@@ -527,7 +534,7 @@ def build_digest_payload(meta_info, prepared, focus_rows, fmt_fn, kw_fn,
             if use_anon and anon_unknown_fn:
                 sname = anon_unknown_fn(sname, gm)
             if use_anon and mask_names_fn:
-                txt = mask_names_fn(txt, gm)
+                txt = mask_names_fn(txt, text_gm)
             if is_anon and scrub_fn:
                 txt = scrub_fn(txt)
             sanitized_rows_for_extract.append({

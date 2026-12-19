@@ -67,6 +67,7 @@ jobs:
     - name: Static Audits & Compile Check
       run: |
         python -m compileall -q scripts gui tools tests
+        python tools/check_docs.py
         python tools/audit_outbound.py
         python tools/audit_qq_untouched.py --static
 

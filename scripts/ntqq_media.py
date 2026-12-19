@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""QQ 群图片批量获取：三级策略，优先本地，其次走多媒体 CDN + 内存 rkey。
+"""QQ 群图片批量获取：三级策略，默认多媒体 CDN（+ 内存 rkey）优先，`--prefer-local` 才优先本机缓存，旧 gchat 兜底。
 
 关键发现（2026-10-02 实测，取代了早先「按 md5 走 gchat」的单一路径）：
 

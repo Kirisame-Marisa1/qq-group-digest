@@ -16,5 +16,6 @@
   "include_c2c": false,
   "clean_plain_after_build": false,
   "keep_plain": false,
-  "_note": "root=数据根目录；account=QQ号；qq_data_dir=Tencent Files路径；qq_exe=QQ主程序路径；index_days=滚动索引天数；group_aliases=群名简称映射；include_c2c=是否同时索引私聊消息（默认false，独立表物理隔离）；clean_plain_after_build=构建索引后是否自动清理data/plain明文库副本（默认false）"
+  "media_cache_dir": "",
+  "_note": "root=数据根目录；account=QQ号；qq_data_dir=Tencent Files路径（留空=文档\\Tencent Files）；qq_exe=QQ主程序路径（初始化向导探测/写入用）；index_days=滚动索引天数；decrypt=需要解密的库文件名；class_groups=班群号（总结会格外详细）；class_group_names=班群号到名称的映射（兼容保留）；group_aliases=群名简称映射（供 --ask 解析群名）；glossary_autoupdate=关键词库自动更新开关（兼容保留）；include_c2c=是否同时索引私聊消息（默认false，独立表物理隔离）；clean_plain_after_build=构建索引后是否自动清理data/plain明文库副本（默认false）；keep_plain=是否保留明文nt_msg.db（默认true；false时构建后清理最大明文库，--keep-plain可强制保留）；media_cache_dir=图片缓存目录（留空=root/media）"
 }

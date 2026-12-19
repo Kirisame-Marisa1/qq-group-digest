@@ -3,6 +3,21 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **文档一致性门禁 (`tools/check_docs.py`, `tests/test_docs_consistency.py`)**: 校验 `config.example.json` 与 `DEFAULT_CONFIG` 键集合、`docs/CONFIG.md` 最小示例与配置表覆盖、核心依赖在 README/SKILL 中的同步、相对 Markdown 链接、SKILL 引用的仓库路径/章节编号（含子章节）/交叉引用与重复段落、文档中的 `--source` 取值与 `ntqq_build.py` 一致，以及 `docs/ARCHITECTURE.md` 的三级媒体链路与 OCR 关键词；CI 的 Static Audits 步骤同步执行。
+- **维护指南 (`docs/MAINTENANCE.md`)**: 说明各文档职责、行为变更同步清单、验证命令与提交约定。
+- **群变更行为夹具 (`tests/test_groups.py`)**: 8 个场景、19 条断言，全部在临时目录运行，不触碰真实登记表。
+
+### Changed
+- **文档与配置对齐**: `SKILL.md` 依赖说明更新为核心依赖 `cryptography` / `pydantic` / `Pillow`（GUI 可选 `.[gui]`），修正章节编号与重复段落；`README.md` 补充配置与维护文档链接、修正图片命令说明及 SKILL 链接；`docs/ARCHITECTURE.md` 并入三级媒体获取、转发消息叶子结构与本地 OCR 说明；新增 `docs/CONFIG.md` 记录 14 个配置键（含 `keep_plain`、`media_cache_dir`）。
+- **配置模板与默认值**: `config.example.json` 与 `DEFAULT_CONFIG` 对齐为 14 个键，补充 `keep_plain` 与 `media_cache_dir`，移除已废弃的 `crawler` 配置。
+
+### Fixed
+- **报告脱敏全链路 (`scripts/ntqq_report.py`, `scripts/ntqq_html.py`)**: `--anonymize` 覆盖重点速览、群变更提示、`--ask` / `--search` 的提问与范围、`--member` 概览与逐条原文，以及 Markdown / HTML / JSON / `--media-list` / `--list-groups` 输出；正文中的群名、成员昵称和 5 位旧 QQ/群号一并脱敏，昵称替换改为长名优先。
+- **C2C 检索隔离 (`scripts/ntqq_report.py`)**: 图片 OCR 联动检索仅对群消息 `messages` 生效，避免私聊与群消息 `msg_id` 碰撞时混入群图 OCR 文本；新增 `tests/test_report_privacy.py` 回归测试。
+
 ## [1.7.0-beta.2] - 2026-11-25
 
 ### Security & Privacy
