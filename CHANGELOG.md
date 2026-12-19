@@ -3,7 +3,7 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.7.0-beta.3] - 2026-12-19
 
 ### Added
 - **文档一致性门禁 (`tools/check_docs.py`, `tests/test_docs_consistency.py`)**: 校验 `config.example.json` 与 `DEFAULT_CONFIG` 键集合、`docs/CONFIG.md` 最小示例与配置表覆盖、核心依赖在 README/SKILL 中的同步、相对 Markdown 链接、SKILL 引用的仓库路径/章节编号（含子章节）/交叉引用与重复段落、文档中的 `--source` 取值与 `ntqq_build.py` 一致，以及 `docs/ARCHITECTURE.md` 的三级媒体链路与 OCR 关键词；CI 的 Static Audits 步骤同步执行。
