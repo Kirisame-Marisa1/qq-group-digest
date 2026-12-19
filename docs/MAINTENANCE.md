@@ -20,6 +20,7 @@
 修改以下内容时逐项同步：
 
 - [ ] **配置键**：`config.example.json`、`scripts/ntqq_core.py`（`DEFAULT_CONFIG`）、`docs/CONFIG.md`，以及 README/SKILL 中提到该键的说明。
+- [ ] **发行版配置路径**：保持用户配置位于程序目录之外；发行包只带 `config.example.json`，不得重新打入 `config.json`。
 - [ ] **依赖**：`pyproject.toml`、`README.md` 安装段、`SKILL.md` 依赖说明（含可选 GUI/dev 依赖）。
 - [ ] **命令/流程**：`README.md` 常用命令、`SKILL.md` 标准流程；章节增删后检查编号连续与「见第 N 节」交叉引用。
 - [ ] **数据/解析/媒体链路**：`docs/ARCHITECTURE.md` 与 `SKILL.md` 对应章节（如转发消息两层 repeated、图片三级取法 + OCR）。

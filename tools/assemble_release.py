@@ -3,7 +3,8 @@
 """自动化装配 Windows 64位绿色免安装发行包。
 
 将编译好的 gui_app.exe、_internal、增强版嵌入式 Python 运行时、scripts、schema
-与 config.json 组装至 release_pkg 目录，并打成 gui_app-win64.zip。
+与 config.example.json 组装至 release_pkg 目录，并打成 gui_app-win64.zip。
+用户配置保存在 %APPDATA%\qq-group-digest，不随程序版本覆盖。
 """
 
 import json
@@ -28,6 +29,21 @@ DIST_DIR = os.path.join(BASE_DIR, "dist", "gui_app")
 BUILD_TMP_PYTHON = os.environ.get("BUILD_TMP_PYTHON") or os.path.join(BASE_DIR, "build_tmp", "python")
 RELEASE_PKG = os.path.join(BASE_DIR, "release_pkg")
 OUTPUT_ZIP = os.path.join(BASE_DIR, "gui_app-win64.zip")
+
+
+def validate_release_config_archive(zf):
+    """Reject user configs and verify the shipped template is sanitized."""
+    names = set(zf.namelist())
+    if "config.json" in names:
+        raise ValueError("发行包不应包含 config.json；用户配置必须保存在程序目录之外")
+    if "config.example.json" not in names:
+        raise ValueError("发行包缺少 config.example.json 配置模板")
+    cfg_text = zf.read("config.example.json").decode("utf-8", errors="replace")
+    cfg_obj = json.loads(cfg_text)
+    acc = str(cfg_obj.get("account", ""))
+    if acc and acc != "YOUR_QQ":
+        raise ValueError("压缩包 config.example.json 包含非脱敏账号: %r" % acc)
+    return cfg_obj
 
 
 def _get_site_packages():
@@ -78,7 +94,7 @@ def assemble():
     shutil.copy2(os.path.join(DIST_DIR, "gui_app.exe"), os.path.join(RELEASE_PKG, "gui_app.exe"))
     shutil.copytree(os.path.join(DIST_DIR, "_internal"), os.path.join(RELEASE_PKG, "_internal"))
 
-    print(">>> 3. 复制 scripts、gui、schema 与 config.json...")
+    print(">>> 3. 复制 scripts、gui、schema 与配置模板...")
     shutil.copytree(os.path.join(BASE_DIR, "scripts"), os.path.join(RELEASE_PKG, "scripts"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copytree(os.path.join(BASE_DIR, "gui"), os.path.join(RELEASE_PKG, "gui"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     shutil.copytree(os.path.join(BASE_DIR, "schema"), os.path.join(RELEASE_PKG, "schema"))
@@ -88,24 +104,10 @@ def assemble():
             shutil.copy2(src_extra, os.path.join(RELEASE_PKG, extra_file))
     
     cfg_src = os.path.join(BASE_DIR, "config.example.json")
-    if os.path.exists(cfg_src):
-        shutil.copy2(cfg_src, os.path.join(RELEASE_PKG, "config.json"))
-    else:
-        sanitized = {
-            "root": "D:/QQChatCache",
-            "account": "YOUR_QQ",
-            "qq_data_dir": "C:/Users/YOUR_NAME/Documents/Tencent Files",
-            "qq_exe": "C:/Program Files/Tencent/QQNT/QQ.exe",
-            "index_days": 30,
-            "decrypt": ["nt_msg.db", "group_info.db", "profile_info.db"],
-            "class_groups": [],
-            "class_group_names": {},
-            "glossary_autoupdate": True,
-            "include_c2c": False,
-            "clean_plain_after_build": False,
-        }
-        with open(os.path.join(RELEASE_PKG, "config.json"), "w", encoding="utf-8") as f:
-            json.dump(sanitized, f, indent=2, ensure_ascii=False)
+    if not os.path.exists(cfg_src):
+        print(f"错误: 缺少配置模板 {cfg_src}")
+        sys.exit(1)
+    shutil.copy2(cfg_src, os.path.join(RELEASE_PKG, "config.example.json"))
 
     print(">>> 4. 复制并扩展嵌入式 Python 运行时...")
     target_python = os.path.join(RELEASE_PKG, "python")
@@ -130,6 +132,9 @@ def assemble():
 
     print(">>> 5. 验证独立运行时的导入完整性...")
     py_exe = os.path.join(target_python, "python.exe")
+    test_config = os.path.join(RELEASE_PKG, ".self-test-config.json")
+    test_env = os.environ.copy()
+    test_env["NTQQ_CONFIG"] = test_config
     check_code = """
 import sys
 for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
@@ -179,7 +184,13 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
     scripts_dir = os.path.join(RELEASE_PKG, "scripts")
     for s in test_scripts:
         script_path = os.path.join(scripts_dir, s)
-        r = subprocess.run([py_exe, script_path, "--help"], cwd=scripts_dir, capture_output=True, text=True)
+        r = subprocess.run(
+            [py_exe, script_path, "--help"],
+            cwd=scripts_dir,
+            capture_output=True,
+            text=True,
+            env=test_env,
+        )
         # 部分脚本没有 --help 也可以 exit 0 或报错参数，只要不是 ImportError 就算通过
         if "ImportError" in r.stderr or "ModuleNotFoundError" in r.stderr:
             print(f"  [FAIL] {s} 存在导入缺失:\n{r.stderr}")
@@ -193,7 +204,12 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
         sys.exit(1)
 
     print(">>> 7. 验证打包后的 GUI 应用自检 (--self-test)...")
-    res_gui = subprocess.run([os.path.join(RELEASE_PKG, "gui_app.exe"), "--self-test"], capture_output=True, text=True)
+    res_gui = subprocess.run(
+        [os.path.join(RELEASE_PKG, "gui_app.exe"), "--self-test"],
+        capture_output=True,
+        text=True,
+        env=test_env,
+    )
     print("GUI 进程输出:")
     print(res_gui.stdout)
     if res_gui.returncode != 0:
@@ -207,6 +223,8 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
             print("自检报告内容:")
             print(f.read().strip())
         os.remove(smoke_file)
+    if os.path.exists(test_config):
+        os.remove(test_config)
 
     print(">>> 8. 打包为 zip 发行包...")
     if os.path.exists(OUTPUT_ZIP):
@@ -242,14 +260,12 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
             sys.exit(1)
 
     with zipfile.ZipFile(OUTPUT_ZIP, "r") as zf:
-        if "config.json" in zf.namelist():
-            cfg_text = zf.read("config.json").decode("utf-8", errors="replace")
-            cfg_obj = json.loads(cfg_text)
-            acc = str(cfg_obj.get("account", ""))
-            if acc and acc != "YOUR_QQ":
-                print(f"错误: 压缩包 config.json 包含非脱敏账号: {acc!r}")
-                sys.exit(1)
-        print("  [OK] 压缩包内置 config.json 已确认脱敏模板状态")
+        try:
+            validate_release_config_archive(zf)
+        except (ValueError, json.JSONDecodeError) as e:
+            print(f"错误: {e}")
+            sys.exit(1)
+        print("  [OK] 发行包仅包含脱敏 config.example.json，未携带用户配置")
 
     print("\n🎉 装配与多重自检全部顺利通过！")
 

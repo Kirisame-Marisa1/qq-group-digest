@@ -13,6 +13,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 - **文档与配置对齐**: `SKILL.md` 依赖说明更新为核心依赖 `cryptography` / `pydantic` / `Pillow`（GUI 可选 `.[gui]`），修正章节编号与重复段落；`README.md` 补充配置与维护文档链接、修正图片命令说明及 SKILL 链接；`docs/ARCHITECTURE.md` 并入三级媒体获取、转发消息叶子结构与本地 OCR 说明；新增 `docs/CONFIG.md` 记录 14 个配置键（含 `keep_plain`、`media_cache_dir`）。
 - **配置模板与默认值**: `config.example.json` 与 `DEFAULT_CONFIG` 对齐为 14 个键，补充 `keep_plain` 与 `media_cache_dir`，移除已废弃的 `crawler` 配置。
+- **发行版设置与程序更新分离 (`scripts/ntqq_config_path.py`, `gui/themes.py`, `scripts/ntqq_core.py`, `tools/assemble_release.py`)**: Windows 冻结版把用户配置保存到 `%APPDATA%\qq-group-digest\config.json`；旧版安装目录内的 `config.json` 首次启动自动迁移且不覆盖已有新配置；发行包只携带 `config.example.json`，因此替换程序文件不会重置账号、数据目录或输出设置。`NTQQ_CONFIG` 仍可用于便携或自定义配置路径。
 
 ### Fixed
 - **报告脱敏全链路 (`scripts/ntqq_report.py`, `scripts/ntqq_html.py`)**: `--anonymize` 覆盖重点速览、群变更提示、`--ask` / `--search` 的提问与范围、`--member` 概览与逐条原文，以及 Markdown / HTML / JSON / `--media-list` / `--list-groups` 输出；正文中的群名、成员昵称和 5 位旧 QQ/群号一并脱敏，昵称替换改为长名优先。

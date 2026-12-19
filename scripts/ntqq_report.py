@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ntqq_core import (open_index, now_ts, fmt, parse_when, log, log_debug, log_warn, set_log_level,
-                       APP, OUTPUT, ensure_dirs, KNOW, GLOSSARY, TZ, MEDIA, AT_MENTION_RE,
+                       APP, CONFIG, OUTPUT, ensure_dirs, KNOW, GLOSSARY, TZ, MEDIA, AT_MENTION_RE,
                        row_to_dict, validate_sql_ident)
 
 SYS_KINDS = ('system', 'empty')
@@ -282,7 +282,7 @@ def resolve_group(idx, q, topn=4, grp_table='groups'):
 
 def load_aliases():
     try:
-        with open(os.path.join(APP, 'config.json'), encoding='utf-8') as fh:
+        with open(CONFIG, encoding='utf-8') as fh:
             return json.load(fh).get('group_aliases', {})
     except Exception:
         return {}
@@ -1205,7 +1205,7 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
 
     cfg_class_groups = set()
     try:
-        with open(os.path.join(APP, 'config.json'), encoding='utf-8') as fh:
+        with open(CONFIG, encoding='utf-8') as fh:
             cfg_class_groups = set(int(x) for x in json.load(fh).get('class_groups', []) if str(x).isdigit())
     except Exception:
         cfg_class_groups = set()

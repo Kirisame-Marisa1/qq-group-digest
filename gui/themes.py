@@ -11,7 +11,6 @@ if FROZEN:
     APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
 else:
     APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 
 
 def _pick(*paths):
@@ -26,6 +25,12 @@ SCRIPTS_DIR = _pick(
     os.path.join(APP_DIR, "scripts"),
     os.path.join(BUNDLE_DIR, "scripts") if BUNDLE_DIR else None,
 )
+if SCRIPTS_DIR and SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+from ntqq_config_path import resolve_config_path  # noqa: E402
+
+CONFIG_PATH = resolve_config_path(APP_DIR, FROZEN)
 DEFAULT_WORKSPACE = "D:/QQChatCache"
 
 STAGE_LABELS = {

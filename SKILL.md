@@ -47,6 +47,8 @@ compatibility: {}
 
 **所有新增产物都放这里，不要写到桌面或别处。** 明文库可随时整目录删除，下次自动重建。
 
+> Windows 冻结发行版的用户配置位于 `%APPDATA%\qq-group-digest\config.json`，不放在程序目录；旧版安装目录内的 `config.json` 会在首次启动时自动迁移且不覆盖已有新配置。上面的 `app\config.json` 仅适用于源码环境，自定义位置可用 `NTQQ_CONFIG` 覆盖。
+
 Python 3.10+，核心依赖 `cryptography`、`pydantic`、`Pillow`（`pip install cryptography pydantic Pillow` 或 `pip install -e .`）；桌面 GUI 另装 `pip install -e ".[gui]"`（`customtkinter`、`psutil`），开发测试另装 `.[dev]`。Protobuf 解码为内置 wire 解码器，无需安装 `protobuf`；**不要装 jieba**（本工具不依赖分词库）。
 
 ## 2. 标准流程

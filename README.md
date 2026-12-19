@@ -94,6 +94,14 @@ Windows 上建议用绝对路径调用解释器，并设 `PYTHONIOENCODING=utf-8
 
 完整配置键说明见 [docs/CONFIG.md](docs/CONFIG.md)；维护与文档同步约定见 [docs/MAINTENANCE.md](docs/MAINTENANCE.md)。
 
+### Windows 发行版与升级
+
+Windows 发行版把用户设置保存在 `%APPDATA%\qq-group-digest\config.json`，与程序文件分离。发行包只携带脱敏的 `config.example.json`，不携带 `config.json`。
+
+- 从旧版升级时，先直接用新版文件覆盖旧安装目录（不要先删除整个目录）；新版首次启动会把旧目录的 `config.json` 自动迁移到 `%APPDATA%\qq-group-digest\config.json`。
+- 迁移只在新位置尚无配置时执行，不会覆盖已经存在的新配置。完成首次迁移后，后续更新只需替换程序目录，QQ 号、数据目录、输出目录等设置都会保留。
+- 需要使用便携配置或指定其他位置时，设置环境变量 `NTQQ_CONFIG=<配置文件路径>` 即可覆盖默认位置。
+
 ### 目录布局
 
 脚本把产物都放在**数据根目录**下（`config.json` 的 `root` 指定，想放哪都行，只要可写）。

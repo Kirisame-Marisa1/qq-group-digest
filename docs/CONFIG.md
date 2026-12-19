@@ -50,3 +50,13 @@
 - 也可以运行 `python scripts/ntqq_init.py`，自动扫描本机 QQ 账号与 `QQ.exe` 路径并生成/更新 `config.json`。
 - `config.json` 不要提交到仓库（`.gitignore` 已忽略），也不要外传；Windows 下落盘的密钥缓存 `key_map.json` / `rkey.json` 默认经 DPAPI 加密。
 - 改完可先用 `python -c "import json; json.load(open('config.json', encoding='utf-8'))"` 验证 JSON 合法。
+
+## 配置文件位置
+
+| 运行方式 | 默认位置 |
+|---|---|
+| 源码/开发环境 | 仓库根目录 `config.json` |
+| Windows 发行版（冻结 GUI 或随包脚本） | `%APPDATA%\qq-group-digest\config.json` |
+| 自定义/便携模式 | 环境变量 `NTQQ_CONFIG` 指定的路径 |
+
+Windows 发行包只包含 `config.example.json`，不包含用户 `config.json`。旧版把配置放在 `gui_app.exe` 同目录；新版首次启动时会把它复制到 `%APPDATA%\qq-group-digest\config.json`，迁移不会覆盖已经存在的新配置。这样替换程序目录不会丢失账号、QQ 数据目录、输出目录等设置。

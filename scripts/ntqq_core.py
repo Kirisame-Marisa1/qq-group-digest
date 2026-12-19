@@ -23,7 +23,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 APP = os.path.dirname(HERE)                    # .../app
-CONFIG = os.environ.get('NTQQ_CONFIG') or os.path.join(APP, 'config.json')
+from ntqq_config_path import resolve_config_path
+
+_FROZEN_APP = bool(getattr(sys, 'frozen', False)) or os.path.isfile(
+    os.path.join(APP, 'gui_app.exe')
+)
+CONFIG = resolve_config_path(APP, _FROZEN_APP)
 SCHEMA_DIR = os.path.join(APP, 'schema')
 
 
