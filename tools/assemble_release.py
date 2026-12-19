@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""自动化装配 Windows 64位绿色免安装发行包。
+r"""自动化装配 Windows 64位绿色免安装发行包。
 
 将编译好的 gui_app.exe、_internal、增强版嵌入式 Python 运行时、scripts、schema
 与 config.example.json 组装至 release_pkg 目录，并打成 gui_app-win64.zip。
@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import site
+import glob
 import subprocess
 import sys
 import sysconfig
@@ -74,6 +75,7 @@ SYS_SITE_PACKAGES = _get_site_packages()
 REQUIRED_PACKAGES = [
     "cryptography",
     "cffi",
+    "pycparser",
     "pydantic",
     "pydantic_core",
     "annotated_types",
@@ -81,6 +83,11 @@ REQUIRED_PACKAGES = [
     "typing_inspection",
     "PIL",
     "psutil",
+]
+
+# 顶层原生扩展不在包目录内，需要单独复制（例如 cffi 的 _cffi_backend）。
+REQUIRED_EXTENSION_GLOBS = [
+    "_cffi_backend*.pyd",
 ]
 
 
@@ -130,6 +137,15 @@ def assemble():
         else:
             print(f"    ! 警告: 未找到 {src}")
 
+    for pattern in REQUIRED_EXTENSION_GLOBS:
+        matches = sorted(glob.glob(os.path.join(SYS_SITE_PACKAGES, pattern)))
+        if not matches:
+            print(f"    ! 警告: 未找到 {os.path.join(SYS_SITE_PACKAGES, pattern)}")
+        for src in matches:
+            dst = os.path.join(target_sp, os.path.basename(src))
+            print(f"    + 注入扩展模块: {os.path.basename(src)}")
+            shutil.copy2(src, dst)
+
     print(">>> 5. 验证独立运行时的导入完整性...")
     py_exe = os.path.join(target_python, "python.exe")
     test_config = os.path.join(RELEASE_PKG, ".self-test-config.json")
@@ -137,7 +153,7 @@ def assemble():
     test_env["NTQQ_CONFIG"] = test_config
     check_code = """
 import sys
-for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
+for mod in ['cryptography.hazmat.primitives.ciphers', '_cffi_backend', 'cffi', 'pydantic', 'PIL', 'psutil']:
     try:
         m = __import__(mod)
         print(f"  [OK] {mod} -> {getattr(m, '__file__', 'builtin')}")
@@ -145,7 +161,7 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
         print(f"  [FAIL] {mod}: {e}")
         sys.exit(1)
 """
-    res = subprocess.run([py_exe, "-c", check_code], capture_output=True, text=True)
+    res = subprocess.run([py_exe, "-c", check_code], capture_output=True, text=True, encoding="utf-8", errors="replace")
     print(res.stdout)
     if res.returncode != 0:
         print("错误: 独立 Python 运行时校验未通过!")
@@ -189,6 +205,8 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
             cwd=scripts_dir,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=test_env,
         )
         # 部分脚本没有 --help 也可以 exit 0 或报错参数，只要不是 ImportError 就算通过
@@ -208,6 +226,8 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
         [os.path.join(RELEASE_PKG, "gui_app.exe"), "--self-test"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=test_env,
     )
     print("GUI 进程输出:")
@@ -251,7 +271,7 @@ for mod in ['cryptography', 'cffi', 'pydantic', 'PIL', 'psutil']:
     print(">>> 10. 运行 tools/audit_package.py 与压缩包脱敏复检...")
     audit_script = os.path.join(BASE_DIR, "tools", "audit_package.py")
     if os.path.exists(audit_script):
-        r_audit = subprocess.run([sys.executable, audit_script, OUTPUT_ZIP], capture_output=True, text=True)
+        r_audit = subprocess.run([sys.executable, audit_script, OUTPUT_ZIP], capture_output=True, text=True, encoding="utf-8", errors="replace")
         print(r_audit.stdout)
         if r_audit.returncode != 0:
             print("错误: 发行包安全审计执行失败!")

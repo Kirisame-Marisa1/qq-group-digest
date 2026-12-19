@@ -18,6 +18,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 - **报告脱敏全链路 (`scripts/ntqq_report.py`, `scripts/ntqq_html.py`)**: `--anonymize` 覆盖重点速览、群变更提示、`--ask` / `--search` 的提问与范围、`--member` 概览与逐条原文，以及 Markdown / HTML / JSON / `--media-list` / `--list-groups` 输出；正文中的群名、成员昵称和 5 位旧 QQ/群号一并脱敏，昵称替换改为长名优先。
 - **C2C 检索隔离 (`scripts/ntqq_report.py`)**: 图片 OCR 联动检索仅对群消息 `messages` 生效，避免私聊与群消息 `msg_id` 碰撞时混入群图 OCR 文本；新增 `tests/test_report_privacy.py` 回归测试。
+- **发行包装配 (`tools/assemble_release.py`)**: 补齐 `pycparser` 与顶层原生扩展 `_cffi_backend*.pyd` 的注入，并将子进程输出统一按 UTF-8 解码；修复全新嵌入式 Python 运行时下 `ntqq_decrypt.py` 导入 `cryptography` 失败的问题。
 
 ## [1.7.0-beta.2] - 2026-11-25
 
