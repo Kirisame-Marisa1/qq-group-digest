@@ -84,6 +84,7 @@ NOTICE_RE = re.compile(r'通知|公告|全体成员|@全体|报名|截止|考试
 
 def focus_block(rows, title='重点速览（通知 / 公告 / 长文 / 转发）', top=40, anon=None):
     """挑出最像「通知、公告、需要知道的事」的消息。"""
+    anonymized = anon is not None
     scored = []
     for r in rows:
         t = (r['text'] or '').strip()
@@ -114,12 +115,14 @@ def focus_block(rows, title='重点速览（通知 / 公告 / 长文 / 转发）
         if len(t) > 600:
             t = t[:600] + '…'
         gm = (anon or {}).get(r['group_code'], {})
-        if gm:
-            who = anon_unknown(r['sender_name'], gm)
-            t = mask_names(t, gm)
+        if anonymized:
+            who = anon_unknown(r['sender_name'] or '', gm)
+            t = mask_names(t, _row_mask_map(gm, r['group_code'], _row_field(r, 'group_name')))
+            g_disp = ANON_LABELS.get(r['group_code'], '会话')
         else:
             who = r['sender_name']
-        L.append('- **%s** [%s] %s (%s)' % (fmt(ts, '%m-%d %H:%M'), r['group_name'] or r['group_code'],
+            g_disp = _row_field(r, 'group_name') or r['group_code']
+        L.append('- **%s** [%s] %s (%s)' % (fmt(ts, '%m-%d %H:%M'), g_disp,
                                             who, '重要度 %d' % s))
         L.append('  > ' + t)
     L.append('')
@@ -127,11 +130,16 @@ def focus_block(rows, title='重点速览（通知 / 公告 / 长文 / 转发）
 
 
 def block(code, name, rows, max_msgs, show_media=False, prev_n=None, brief=False, anon=None):
+    anonymized = anon is not None
     anon = anon or {}
+    text_map = _row_mask_map(anon, code, _row_field(rows[0], 'group_name') if rows else '')
+
     def nm(x):
-        return anon_unknown(x, anon) if anon else x
+        return anon_unknown(x, anon) if anonymized else x
+
     def mk(text):
-        return mask_names(text, anon) if anon else text
+        return mask_names(text, text_map) if anonymized else text
+
     conv = [r for r in rows if r['kind'] not in SYS_KINDS]
     ts = [r['ts'] for r in rows]
     if not ts:
@@ -149,7 +157,8 @@ def block(code, name, rows, max_msgs, show_media=False, prev_n=None, brief=False
             for m in AT_NAME.findall(t):
                 ats[m] += 1
     L = []
-    L.append('## %s (%s)' % (name or '未知群', code_label(code)))
+    code_disp = code_label(code) if (not anonymized or code in ANON_LABELS) else '会话'
+    L.append('## %s (%s)' % (name or '未知群', code_disp))
     L.append('')
     L.append('- 共 %d 条消息，其中有效对话 **%d 条**，参与 %d 人，时段 %s ~ %s'
              % (len(rows), len(conv), len(people), fmt(t0, '%m-%d %H:%M'), fmt(t1, '%m-%d %H:%M')))
@@ -341,30 +350,31 @@ def search_messages(idx, query, t0, t1, msg_table='messages'):
             seen_ids.add(mid)
             out.append(r)
 
-    # 3. 关联检索图片 OCR 识别文本（本地 WinRT 识图）
-    try:
-        from ntqq_ocr import search_ocr_text
-        ocr_hits = search_ocr_text(idx, q)
-        if ocr_hits:
-            hit_md5s = [h["md5"] for h in ocr_hits]
-            placeholders = ",".join("?" for _ in hit_md5s)
-            media_sql = "SELECT msg_id, md5 FROM media WHERE md5 IN (" + placeholders + ")"
-            md5_map = {row["md5"]: row["msg_id"] for row in idx.execute(media_sql, hit_md5s).fetchall()}
-            if md5_map:
-                mids = list(md5_map.values())
-                m_placeholders = ",".join("?" for _ in mids)
-                ocr_msg_sql = "SELECT * FROM " + msg_table + " WHERE msg_id IN (" + m_placeholders + ") AND ts>=? AND ts<=?"
-                for r in idx.execute(ocr_msg_sql, mids + [t0, t1]).fetchall():
-                    mid = r["msg_id"]
-                    if mid not in seen_ids:
-                        seen_ids.add(mid)
-                        ocr_info = next((h for h in ocr_hits if md5_map.get(h["md5"]) == mid), None)
-                        r_dict = dict(r)
-                        snippet = ocr_info["ocr_text"].replace("\n", " ")[:40] if ocr_info else ""
-                        r_dict["text"] = (r_dict.get("text") or "") + ' [📷 识图命中: "%s"]' % snippet
-                        out.append(r_dict)
-    except Exception as e:
-        log_debug("OCR 联动检索跳过: %s" % e)
+    # 3. 关联检索图片 OCR 识别文本（本地 WinRT 识图）；media 表只索引群消息，C2C 不参与
+    if msg_table == 'messages':
+        try:
+            from ntqq_ocr import search_ocr_text
+            ocr_hits = search_ocr_text(idx, q)
+            if ocr_hits:
+                hit_md5s = [h["md5"] for h in ocr_hits]
+                placeholders = ",".join("?" for _ in hit_md5s)
+                media_sql = "SELECT msg_id, md5 FROM media WHERE md5 IN (" + placeholders + ")"
+                md5_map = {row["md5"]: row["msg_id"] for row in idx.execute(media_sql, hit_md5s).fetchall()}
+                if md5_map:
+                    mids = list(md5_map.values())
+                    m_placeholders = ",".join("?" for _ in mids)
+                    ocr_msg_sql = "SELECT * FROM " + msg_table + " WHERE msg_id IN (" + m_placeholders + ") AND ts>=? AND ts<=?"
+                    for r in idx.execute(ocr_msg_sql, mids + [t0, t1]).fetchall():
+                        mid = r["msg_id"]
+                        if mid not in seen_ids:
+                            seen_ids.add(mid)
+                            ocr_info = next((h for h in ocr_hits if md5_map.get(h["md5"]) == mid), None)
+                            r_dict = dict(r)
+                            snippet = ocr_info["ocr_text"].replace("\n", " ")[:40] if ocr_info else ""
+                            r_dict["text"] = (r_dict.get("text") or "") + ' [📷 识图命中: "%s"]' % snippet
+                            out.append(r_dict)
+        except Exception as e:
+            log_debug("OCR 联动检索跳过: %s" % e)
 
     out.sort(key=lambda r: r['ts'])
     return out
@@ -463,7 +473,7 @@ def build_anon(idx, codes=None, msg_table='messages'):
     return out
 
 
-QQNUM = re.compile(r'(?<!\d)\d{6,11}(?!\d)')
+QQNUM = re.compile(r'(?<!\d)\d{5,11}(?!\d)')
 FWD_NAME = re.compile(r'(\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}\]\s*)([^:\n]{1,24})(:)')
 AT_NAME = re.compile(r'@([^\s@|]{1,16})')
 _ANON_EXTRA = {}
@@ -476,13 +486,74 @@ def code_label(code):
     return ANON_LABELS.get(code, code)
 
 
+def _assign_group_labels(codes, is_c2c=False, sort=False):
+    """为会话分配稳定且不重复的「群N / 私聊N」标签。"""
+    seq = sorted(set(codes), key=lambda x: str(x)) if sort else list(dict.fromkeys(codes))
+    used = set(ANON_LABELS.values())
+    n = 1
+    for code in seq:
+        if code in ANON_LABELS:
+            continue
+        while True:
+            label = ('私聊%d' if is_c2c else '群%d') % n
+            n += 1
+            if label not in used:
+                break
+        ANON_LABELS[code] = label
+        used.add(label)
+
+
+def _merge_name_maps(anon_map):
+    """把按群分开的昵称映射合并成单张映射，供提问/范围等无群上下文文本使用。"""
+    merged = {}
+    for code in sorted(anon_map or {}, key=lambda x: str(x)):
+        for name, label in (anon_map.get(code) or {}).items():
+            if name:
+                merged.setdefault(name, label)
+    return merged
+
+
+def _context_mask_map(idx, grp_table, anon_map, is_c2c=False):
+    """构造用于查询词/范围等自由文本的脱敏映射（昵称 + 群名）。"""
+    merged = _merge_name_maps(anon_map)
+    try:
+        rows = idx.execute('SELECT group_code, group_name FROM "%s"' % validate_sql_ident(grp_table)).fetchall()
+    except sqlite3.Error:
+        rows = []
+    for r in rows:
+        gname = r['group_name'] if isinstance(r, sqlite3.Row) else r[1]
+        gcode = r['group_code'] if isinstance(r, sqlite3.Row) else r[0]
+        if gname:
+            label = code_label(gcode) if gcode in ANON_LABELS else ('私聊' if is_c2c else '群聊')
+            merged[gname] = label
+    return merged
+
+
+def _row_mask_map(gm, group_code, group_name):
+    """在成员映射基础上补充当前群名，避免正文提到本群名时泄露。"""
+    merged = dict(gm or {})
+    if group_name:
+        merged[group_name] = code_label(group_code) if group_code in ANON_LABELS else '会话'
+    return merged
+
+
+def _row_field(r, key, default=''):
+    try:
+        value = r[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if value is None else value
+
+
 def anon_unknown(name, gm):
     """本群映射里没有的名字（多见于转发的原作者）也发一个代号。"""
-    name = name.strip()
-    if not name or name.startswith('用户') or name.startswith('匿名'):
+    name = (name or '').strip()
+    if not name:
         return name
     if gm.get(name):
         return gm[name]
+    if name in gm.values() or name in _ANON_EXTRA.values():
+        return name
     if name not in _ANON_EXTRA:
         _ANON_CTR[0] += 1
         _ANON_EXTRA[name] = '匿名%d' % _ANON_CTR[0]
@@ -492,9 +563,11 @@ def anon_unknown(name, gm):
 def mask_names(text, gm):
     if not text:
         return text
-    for k, v in gm.items():
-        if k and k in text:
-            text = text.replace(k, v)
+    gm = gm or {}
+    keys = sorted((k for k in gm if k), key=len, reverse=True)
+    if keys:
+        pattern = re.compile('|'.join(re.escape(k) for k in keys))
+        text = pattern.sub(lambda m: gm[m.group(0)], text)
     text = FWD_NAME.sub(lambda m: m.group(1) + anon_unknown(m.group(2), gm) + m.group(3), text)
     text = AT_NAME.sub(lambda m: '@' + anon_unknown(m.group(1), gm), text)
     return scrub(text)
@@ -517,15 +590,38 @@ def _clip(s, n=1200):
 
 def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
                   max_lines=0, detail_top=5, all_matches=False,
-                  msg_table='messages', grp_table='groups'):
+                  msg_table='messages', grp_table='groups',
+                  anon_map=None, anonymized=False):
     """某位群友的发言专报：概览 + 逐条原文（正文不截断，可选带上文）。
 
     who        : 昵称（默认子串匹配，exact=True 时完全相等）
     group_spec : 限定群（群号或群名片段）的列表；None = 全部群
     ctx        : 每条发言前带几条其他人的上文（0 = 不带）
     max_lines  : 最多印多少条自己的发言（0 = 不限）
+    anon_map   : --anonymize 时的 {群号: {昵称: 代号}} 映射
     """
-    out.append('## 群友发言：%s' % who)
+    anon_map = anon_map or {}
+
+    def _gm_for(code):
+        return anon_map.get(code, {}) or {}
+
+    def _disp_name(name, code=None):
+        if not anonymized:
+            return name
+        gm = _gm_for(code) if code is not None else {}
+        if not gm and name:
+            for c in sorted(anon_map, key=lambda x: str(x)):
+                if name in (anon_map.get(c) or {}):
+                    gm = anon_map[c]
+                    break
+        return anon_unknown(name, gm)
+
+    def _group_disp(r):
+        if anonymized:
+            return code_label(r['group_code']) if r['group_code'] in ANON_LABELS else '会话'
+        return r['group_name'] or str(r['group_code'])
+
+    out.append('## 群友发言：%s' % ('目标群友' if anonymized else who))
     out.append('')
     where = 'sender_name %s ? AND ts>=? AND ts<=?' % ('=' if exact else 'LIKE')
     params = [who if exact else '%' + who + '%', t0, t1]
@@ -542,15 +638,23 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
                     if g['group_code'] not in codes:
                         codes.append(g['group_code'])
         if not codes:
-            out.append('- ⚠ 没匹配到群 %s；用 `--list-groups` 看群名/群号。' % group_spec)
+            out.append('- ⚠ 没匹配到群 %s；用 `--list-groups` 看群名/群号。'
+                       % ('（已脱敏）' if anonymized else group_spec))
             return {'matched': 0, 'n': 0}
         where += ' AND group_code IN (%s)' % ','.join('?' * len(codes))
         params += codes
 
     rows = idx.execute('SELECT * FROM %s WHERE %s ORDER BY ts' % (msg_table, where), params).fetchall()
+    if codes:
+        spec_disp = '、'.join(
+            (code_label(c) if c in ANON_LABELS else '会话') if anonymized else str(c)
+            for c in codes)
+        spec_text = '；限定群 %s' % spec_disp
+    else:
+        spec_text = '（全部群）'
     out.append('- 查询窗口: %s ~ %s%s'
                % (fmt(t0, '%Y-%m-%d %H:%M'), fmt(t1, '%Y-%m-%d %H:%M'),
-                  ('；限定群 %s' % '、'.join(str(c) for c in codes)) if codes else '（全部群）'))
+                  spec_text))
     if not rows:
         out.append('')
         out.append('> 窗口内没有该昵称的发言。放宽窗口（`--days`/`--since`）或换昵称片段再试。')
@@ -565,9 +669,10 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
         out.append('| 昵称 | 条数 | 首发 | 末次 | 主要群 |')
         out.append('|---|---|---|---|---|')
         for nm, rs in sorted(by.items(), key=lambda x: -len(x[1])):
-            gl = Counter((r['group_name'] or str(r['group_code'])) for r in rs)
+            nm_disp = _disp_name(nm, rs[0]['group_code'])
+            gl = Counter(_group_disp(r) for r in rs)
             out.append('| %s | %d | %s | %s | %s |' % (
-                nm, len(rs), fmt(min(r['ts'] for r in rs), '%m-%d %H:%M'),
+                nm_disp, len(rs), fmt(min(r['ts'] for r in rs), '%m-%d %H:%M'),
                 fmt(max(r['ts'] for r in rs), '%m-%d %H:%M'),
                 '、'.join('%s(%d)' % (k, v) for k, v in gl.most_common(3))))
         out.append('')
@@ -582,9 +687,10 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
         order = order[:detail_top]
 
     for nm, rs in order:
+        nm_disp = _disp_name(nm, rs[0]['group_code'])
         conv = [r for r in rs if r['kind'] not in SYS_KINDS]
         days = sorted({r['day'] for r in rs})
-        out.append('### %s · 概览' % nm)
+        out.append('### %s · 概览' % nm_disp)
         out.append('')
         out.append('- 发言 **%d 条**（有效对话 %d），覆盖 **%d 天**（%s）'
                    % (len(rs), len(conv), len(days), '、'.join(days[:24])))
@@ -598,10 +704,12 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
                 out.append('    %02d时 %-12s %d' % (h, bar(hd[h], mx, 12), hd[h]))
         ats = Counter()
         for r in conv:
-            t = r['text'] or ''
+            gm = _gm_for(r['group_code'])
+            text_map = _row_mask_map(gm, r['group_code'], r['group_name'])
+            t = mask_names(r['text'] or '', text_map) if anonymized else (r['text'] or '')
             if '@' in t:
                 for m in AT_RE.findall(t):
-                    ats[m.strip()] += 1
+                    ats[anon_unknown(m.strip(), gm) if anonymized else m.strip()] += 1
         if ats:
             out.append('- @ 过的人: ' + '、'.join('%s(%d)' % (k, v) for k, v in ats.most_common(10)))
         safe = nm.replace('%', '').replace('_', '')
@@ -614,16 +722,23 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
                 pp += gcodes
             be = idx.execute(q, pp).fetchall()
             if be:
+                if anonymized:
+                    senders = Counter(_disp_name(r['sender_name'] or '', r['group_code']) for r in be)
+                else:
+                    senders = Counter(r['sender_name'] for r in be)
                 out.append('- 被别人 @/提到 **%d 次**，主要来自: %s' % (len(be),
                            '、'.join('%s(%d)' % (k, v)
-                                     for k, v in Counter(r['sender_name'] for r in be).most_common(8))))
-        kw = keywords([r['text'] for r in conv if r['text']], min_count=3, topk=15)
+                                     for k, v in senders.most_common(8))))
+        kw_texts = [mask_names(r['text'] or '', _row_mask_map(_gm_for(r['group_code']), r['group_code'], r['group_name']))
+                    if anonymized else (r['text'] or '')
+                    for r in conv if r['text']]
+        kw = keywords(kw_texts, min_count=3, topk=15)
         if kw:
             out.append('- 高频词: ' + ', '.join('%s(%d)' % (k, v) for k, v in kw))
         out.append('')
 
         out.append('### %s · 逐条原文（正文不截断%s）'
-                   % (nm, ('，每条带 %d 条上文' % ctx) if ctx else ''))
+                   % (nm_disp, ('，每条带 %d 条上文' % ctx) if ctx else ''))
         out.append('')
         cache, shown, curday, last_ctx = {}, 0, None, set()
         for r in rs:
@@ -647,12 +762,22 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
                     # 连续两条自己的发言，上文大量重叠——只印上一轮没印过的那几条
                     if (p['ts'], p['sender_name']) in last_ctx:
                         continue
+                    if anonymized:
+                        p_sender = _disp_name(p['sender_name'] or '', code)
+                        p_text = _clip(mask_names(p['text'] or '', _row_mask_map(_gm_for(code), code, r['group_name'])), 200)
+                    else:
+                        p_sender = p['sender_name']
+                        p_text = _clip(p['text'], 200)
                     out.append('    ↳ %s %s: %s'
-                               % (fmt(p['ts'], '%H:%M'), p['sender_name'], _clip(p['text'], 200)))
+                               % (fmt(p['ts'], '%H:%M'), p_sender, p_text))
                 last_ctx = {(p['ts'], p['sender_name']) for p in cur_ctx}
-            loc = '' if (len(by) == 1 and not codes) else '[%s] ' % (r['group_name'] or r['group_code'])
-            body = _clip(r['text']) if (r['text'] or '').strip() else '[%s]' % r['kind']
-            out.append('%s %s%s: %s' % (fmt(r['ts'], '%m-%d %H:%M'), loc, nm, body))
+            loc = '' if (len(by) == 1 and not codes) else '[%s] ' % _group_disp(r)
+            if (r['text'] or '').strip():
+                body = (_clip(mask_names(r['text'] or '', _row_mask_map(_gm_for(r['group_code']), r['group_code'], r['group_name'])))
+                        if anonymized else _clip(r['text']))
+            else:
+                body = '[%s]' % r['kind']
+            out.append('%s %s%s: %s' % (fmt(r['ts'], '%m-%d %H:%M'), loc, nm_disp, body))
             shown += 1
             if max_lines and shown >= max_lines:
                 out.append('')
@@ -661,7 +786,8 @@ def member_report(idx, out, who, t0, t1, group_spec=None, exact=False, ctx=2,
         out.append('')
 
     return {'matched': len(by), 'n': len(rows),
-            'names': [{'name': nm, 'n': len(rs)} for nm, rs in sorted(by.items(), key=lambda x: -len(x[1]))]}
+            'names': [{'name': _disp_name(nm, rs[0]['group_code']) if anonymized else nm, 'n': len(rs)}
+                      for nm, rs in sorted(by.items(), key=lambda x: -len(x[1]))]}
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
@@ -727,10 +853,18 @@ def resolve_report_time_window(a: argparse.Namespace, now: int) -> Tuple[int, in
     return t0, t1, span
 
 
-def handle_list_groups(idx: sqlite3.Connection, grp_table: str) -> None:
+def handle_list_groups(idx: sqlite3.Connection, grp_table: str,
+                       anonymize: bool = False, is_c2c: bool = False) -> None:
     """输出群组或联系人列表。"""
     grp_table = validate_sql_ident(grp_table)
-    for g in idx.execute('SELECT * FROM "%s" ORDER BY n DESC' % grp_table):
+    rows = idx.execute('SELECT * FROM "%s" ORDER BY n DESC' % grp_table).fetchall()
+    if anonymize:
+        _assign_group_labels([g['group_code'] for g in rows], is_c2c=is_c2c)
+        for g in rows:
+            print('%s  %-30s %6d 条  %s ~ %s' % (code_label(g['group_code']), '（已脱敏）', g['n'],
+                  fmt(g['first_ts'], '%m-%d %H:%M'), fmt(g['last_ts'], '%m-%d %H:%M')))
+        return
+    for g in rows:
         print('%s  %-30s %6d 条  %s ~ %s' % (g['group_code'], (g['group_name'] or '-')[:30], g['n'],
               fmt(g['first_ts'], '%m-%d %H:%M'), fmt(g['last_ts'], '%m-%d %H:%M')))
 
@@ -746,9 +880,10 @@ def _sanitize_row_dict(r, anon_map, is_anon):
         d['sender_name'] = anon_unknown(sname, gm)
     txt = d.get('text') or ''
     if txt:
-        d['text'] = mask_names(txt, gm)
-    if code in ANON_LABELS:
-        d['group_name'] = code_label(code)
+        d['text'] = mask_names(txt, _row_mask_map(gm, code, d.get('group_name')))
+    d['group_name'] = code_label(code) if code in ANON_LABELS else '会话'
+    d['sender_qq'] = ''
+    d['sender_uid'] = ''
     return d
 
 
@@ -783,6 +918,8 @@ def run_report(a: argparse.Namespace) -> Optional[dict]:
 def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_table: str, grp_table: str,
                          msgs_given: bool, md_out: Optional[str], html_out: Optional[str]) -> Optional[dict]:
     ANON_LABELS.clear()
+    _ANON_EXTRA.clear()
+    _ANON_CTR[0] = 0
 
     def meta(k, d='0'):
         r = idx.execute('SELECT value FROM meta WHERE key=?', (k,)).fetchone()
@@ -795,7 +932,7 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
     bad_days = json.loads(meta('bad_days', '[]') or '[]')
 
     if a.list_groups:
-        handle_list_groups(idx, grp_table)
+        handle_list_groups(idx, grp_table, anonymize=a.anonymize, is_c2c=a.c2c)
         return None
 
     now = now_ts()
@@ -804,32 +941,41 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
     out: List[str] = []
     state_lines: List[str] = []
     if not a.no_group_state and not a.c2c:
+        def _state_group(r):
+            if a.anonymize:
+                return '某群(【群号】)'
+            return '%s(%s)' % (r.get('name') or '?', r['code'])
+
         try:
             import ntqq_group_state as GS
             sres = GS.scan()
             if not sres.get('ok'):
-                state_lines.append('> ⚠ 群变更未生效：%s' % sres.get('reason'))
+                state_lines.append('> ⚠ 群变更未生效：%s'
+                                   % ('（详情已隐藏）' if a.anonymize else sres.get('reason')))
             else:
                 if sres.get('suspect_snapshot'):
                     state_lines.append('> ⚠ 本次读到的群数异常偏少，已挂起退群判定（疑似 group_info.db 未读出）')
                 if sres['new']:
                     state_lines.append('> 🆕 **新入群 %d 个**：%s'
                                        % (len(sres['new']),
-                                          '、'.join('%s(%s)' % (r.get('name') or '?', r['code']) for r in sres['new'][:10])))
+                                          '、'.join(_state_group(r) for r in sres['new'][:10])))
                 if sres['returned']:
                     state_lines.append('> ↩ 退群后又回来 %d 个：%s'
                                        % (len(sres['returned']),
-                                          '、'.join('%s(%s)' % (r.get('name') or '?', r['code']) for r in sres['returned'][:10])))
+                                          '、'.join(_state_group(r) for r in sres['returned'][:10])))
                 if sres['left']:
                     state_lines.append('> 🚪 本次判定已退群 %d 个：%s'
                                        % (len(sres['left']),
-                                          '、'.join('%s(%s)' % (r.get('name') or '?', r['code']) for r in sres['left'][:10])))
+                                          '、'.join(_state_group(r) for r in sres['left'][:10])))
                 if sres['renamed']:
+                    if a.anonymize:
+                        renamed_txt = '、'.join('某群→某群' for _c, _a, _b in sres['renamed'][:6])
+                    else:
+                        renamed_txt = '、'.join('%s→%s' % (a_, b_) for _c, a_, b_ in sres['renamed'][:6])
                     state_lines.append('> ✏ 群名变更 %d 个：%s'
-                                       % (len(sres['renamed']),
-                                          '、'.join('%s→%s' % (a_, b_) for _c, a_, b_ in sres['renamed'][:6])))
+                                       % (len(sres['renamed']), renamed_txt))
         except Exception as e:
-            state_lines.append('> ⚠ 群变更读取失败：%r' % e)
+            state_lines.append('> ⚠ 群变更读取失败' + ('' if a.anonymize else '：%r' % e))
 
     if not a.no_group_state and not a.c2c:
         for ln in state_lines:
@@ -838,8 +984,9 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
             out.append('')
 
     src_mode_label = {'sql': '全盘解密（默认/快）', 'stream': '按需解密（备选/慢）', 'snap': '一致快照'}.get(src_mode, src_mode or '未记录')
+    member_display = ('目标群友' if a.anonymize else a.member) if a.member else None
     if a.member:
-        out.append('# QQ 群友发言专报 · %s' % a.member)
+        out.append('# QQ 群友发言专报 · %s' % member_display)
     else:
         out.append('# QQ 私聊报告' if a.c2c else '# QQ 群聊报告')
     out.append('')
@@ -872,7 +1019,7 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
     win_str = '%s ~ %s' % (fmt(t0, '%Y-%m-%d %H:%M'), fmt(t1, '%Y-%m-%d %H:%M'))
     cut_str = fmt(cutoff, '%Y-%m-%d %H:%M') if cutoff else '未知'
     meta_info = {
-        'title': ('QQ 私聊报告' if a.c2c else 'QQ 群聊报告') if not a.member else ('QQ 群友发言专报 · %s' % a.member),
+        'title': ('QQ 私聊报告' if a.c2c else 'QQ 群聊报告') if not a.member else ('QQ 群友发言专报 · %s' % member_display),
         'window_text': win_str,
         'window_str': win_str,
         'span_text': ('%g 小时' % (span / 3600)) if span < 86400 else ('%g 天' % (span / 86400)),
@@ -917,6 +1064,8 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
         )
         ctx_n = max(0, int(getattr(a, 'ctx', 3) or 0))
         ask_anon = build_anon(idx, set(gcodes or []), msg_table=msg_table) if a.anonymize else {}
+        if a.anonymize:
+            _assign_group_labels(gcodes or ask_anon.keys(), a.c2c, sort=True)
         hits = []
         for _score, _cnt, _ts, r, _hit_kws, row_idx in scored[:ask_limit]:
             gc = r['group_code']
@@ -940,9 +1089,26 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
             hits.append(r_d)
 
         html_mode = 'ask'
-        q_clean = ' / '.join(kws[:10]) if kws else a.ask
-        out.append('## 提问: %s' % a.ask)
-        out.append('- 解析范围: `%s` (%s)' % (gdesc, label))
+        if a.anonymize:
+            if gcodes:
+                gdesc_disp = '、'.join(code_label(c) if c in ANON_LABELS else '会话' for c in gcodes)
+            else:
+                gdesc_disp = '全部私聊' if a.c2c else '全部群'
+            ctx_map = _context_mask_map(idx, grp_table, ask_anon, a.c2c)
+            q_disp = mask_names(a.ask, ctx_map)
+            q_clean = q_disp
+        else:
+            gdesc_disp = gdesc
+            q_disp = a.ask
+            q_clean = ' / '.join(kws[:10]) if kws else a.ask
+
+        def _hit_group(r):
+            if a.anonymize:
+                return code_label(r['group_code']) if r['group_code'] in ANON_LABELS else '会话'
+            return r.get('group_name') or str(r.get('group_code'))
+
+        out.append('## 提问: %s' % q_disp)
+        out.append('- 解析范围: `%s` (%s)' % (gdesc_disp, label))
         out.append('- 关键词: `%s`' % q_clean)
         out.append('- 命中消息: **%d 条**' % len(hits))
         out.append('')
@@ -952,12 +1118,12 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
             out.append('> - 用 `--group <群号/群名>` 指定要查的群；')
             out.append('> - 用 `--days 30` 放大时间范围。')
         else:
-            byg = Counter((r.get('group_name') or str(r.get('group_code'))) for r in hits)
+            byg = Counter(_hit_group(r) for r in hits)
             out.append('- 分布: ' + ', '.join('%s(%d)' % (k, v) for k, v in byg.most_common(5)))
             out.append('')
             ask_items = []
             for r in hits:
-                g_disp = r.get('group_name') or str(r.get('group_code'))
+                g_disp = _hit_group(r)
                 out.append('### [%s] %s %s' % (g_disp, fmt(r['ts'], '%m-%d %H:%M'), r.get('sender_name') or '未知'))
                 for br in r['before']:
                     out.append('  - *%s %s: %s*' % (fmt(br['ts'], '%H:%M'), br.get('sender_name') or '未知', (br.get('text') or '')[:120]))
@@ -974,19 +1140,19 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
                     'after': [{'time': fmt(x['ts'], '%H:%M'), 'sender': x.get('sender_name') or '未知', 'text': (x.get('text') or '')[:120]} for x in r['after']],
                 })
             html_extra = {
-                'query': a.ask,
-                'scope': gdesc,
+                'query': q_disp,
+                'scope': gdesc_disp,
                 'time_label': label,
                 'matched_count': len(hits),
                 'summary_cards': [
-                    {'label': '提问内容', 'value': a.ask[:18] + ('...' if len(a.ask) > 18 else ''), 'sub': q_clean},
-                    {'label': '检索范围', 'value': gdesc[:16] + ('...' if len(gdesc) > 16 else ''), 'sub': label},
+                    {'label': '提问内容', 'value': q_disp[:18] + ('...' if len(q_disp) > 18 else ''), 'sub': q_clean},
+                    {'label': '检索范围', 'value': gdesc_disp[:16] + ('...' if len(gdesc_disp) > 16 else ''), 'sub': label},
                     {'label': '命中消息', 'value': '%d 条' % len(hits), 'sub': '涉及 %d 个会话' % len(byg)},
                 ],
                 'items': ask_items,
             }
 
-        result['ask'] = {'q': a.ask, 'scope': gdesc, 'label': label, 'n': len(hits)}
+        result['ask'] = {'q': q_disp, 'scope': gdesc_disp, 'label': label, 'n': len(hits)}
         text = '\n'.join(out)
         if a.anonymize:
             text = scrub(text)
@@ -1011,13 +1177,28 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
 
     if a.media_list:
         p = a.media_list
+        media_rows = idx.execute(
+            'SELECT msg_id, ts, day, group_code, group_name, sender_name, declared_size, md5, host, path '
+            'FROM media WHERE ts>=? AND ts<=? ORDER BY ts', (t0, t1)
+        ).fetchall()
+        media_anon = {}
+        if a.anonymize:
+            media_anon = build_anon(idx, {r['group_code'] for r in media_rows}, msg_table=msg_table)
+            _assign_group_labels({r['group_code'] for r in media_rows}, a.c2c, sort=True)
         with open(p, 'w', encoding='utf-8') as f:
             f.write('msg_id\tts\tday\tgroup_code\tgroup_name\tsender_name\tdeclared_size\tmd5\thost\tpath\n')
-            for r in idx.execute(
-                'SELECT msg_id, ts, day, group_code, group_name, sender_name, declared_size, md5, host, path '
-                'FROM media WHERE ts>=? AND ts<=? ORDER BY ts', (t0, t1)
-            ):
-                f.write('\t'.join(str(r[k] or '') for k in (
+            for r in media_rows:
+                vals = {k: r[k] for k in (
+                    'msg_id', 'ts', 'day', 'group_code', 'group_name', 'sender_name', 'declared_size', 'md5', 'host', 'path'
+                )}
+                if a.anonymize:
+                    code = r['group_code']
+                    gm = media_anon.get(code, {})
+                    label = code_label(code) if code in ANON_LABELS else '会话'
+                    vals['group_code'] = label
+                    vals['group_name'] = label
+                    vals['sender_name'] = anon_unknown(r['sender_name'] or '', gm)
+                f.write('\t'.join(str(vals[k] or '') for k in (
                     'msg_id', 'ts', 'day', 'group_code', 'group_name', 'sender_name', 'declared_size', 'md5', 'host', 'path'
                 )) + '\n')
         log('[media] 候选写入 %s' % p)
@@ -1034,10 +1215,12 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
         rows = search_messages(idx, a.search, t0, t1, msg_table=msg_table)
         s_anon = build_anon(idx, {r['group_code'] for r in rows}, msg_table=msg_table) if a.anonymize else {}
         if a.anonymize:
-            for i_lbl, gc_lbl in enumerate(sorted({r['group_code'] for r in rows}), 1):
-                ANON_LABELS[gc_lbl] = ('私聊%d' if a.c2c else '群%d') % i_lbl
+            _assign_group_labels({r['group_code'] for r in rows}, a.c2c, sort=True)
+            q_disp = mask_names(a.search, _context_mask_map(idx, grp_table, s_anon, a.c2c))
+        else:
+            q_disp = a.search
         conv = [r for r in rows if r['kind'] not in SYS_KINDS]
-        out.append('## 关键词: %r （共 %d 条，有效对话 %d 条）' % (a.search, len(rows), len(conv)))
+        out.append('## 关键词: %r （共 %d 条，有效对话 %d 条）' % (q_disp, len(rows), len(conv)))
         out.append('')
         names = {r['group_code']: (code_label(r['group_code']) if a.anonymize else r['group_name']) for r in rows}
         byg = Counter(r['group_code'] for r in rows)
@@ -1059,7 +1242,7 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
         result['n'] = len(rows)
         html_extra = {
             'summary_cards': [
-                {'label': '检索关键词', 'value': a.search, 'sub': 'FTS5 全文 + 子串匹配'},
+                {'label': '检索关键词', 'value': q_disp, 'sub': 'FTS5 全文 + 子串匹配'},
                 {'label': '命中消息数', 'value': '%d 条' % len(rows), 'sub': '其中有效对话 %d 条' % len(conv)},
                 {'label': '涉及群聊数', 'value': '%d 个' % len(byg), 'sub': ''},
             ],
@@ -1067,15 +1250,20 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
         }
     elif a.member:
         html_mode = 'member'
+        member_anon = {}
+        if a.anonymize:
+            member_anon = build_anon(idx, None, msg_table=msg_table)
+            _assign_group_labels(member_anon.keys(), a.c2c, sort=True)
         mres = member_report(idx, out, a.member, t0, t1,
                              group_spec=a.group, exact=a.exact, ctx=a.ctx,
                              max_lines=(a.max_msgs if msgs_given else 0),
                              all_matches=a.all_matches,
-                             msg_table=msg_table, grp_table=grp_table)
+                             msg_table=msg_table, grp_table=grp_table,
+                             anon_map=member_anon, anonymized=a.anonymize)
         result['member'] = mres
         html_extra = {
             'summary_cards': [
-                {'label': '目标群友', 'value': a.member, 'sub': '精确匹配' if a.exact else '昵称子串匹配'},
+                {'label': '目标群友', 'value': member_display, 'sub': '精确匹配' if a.exact else '昵称子串匹配'},
                 {'label': '命中昵称数', 'value': '%d 个' % mres.get('matched', 0), 'sub': ''},
                 {'label': '累计发言量', 'value': '%d 条' % mres.get('n', 0), 'sub': ''},
             ],
@@ -1104,8 +1292,7 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
 
         ANON = build_anon(idx, set(c for c, _ in targets), msg_table=msg_table) if a.anonymize else {}
         if a.anonymize:
-            for i, (c, _n) in enumerate(targets, 1):
-                ANON_LABELS[c] = ('私聊%d' if a.c2c else '群%d') % i
+            _assign_group_labels([c for c, _ in targets], a.c2c, sort=False)
 
         for code, name in targets:
             rows = idx.execute('SELECT * FROM "%s" WHERE group_code=? AND ts>=? AND ts<=? ORDER BY ts' % msg_table,
@@ -1139,7 +1326,8 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
         if not a.no_focus and not a.c2c:
             for _, _, _, _, rows, _ in prepared:
                 allrows.extend(rows)
-            fb = focus_block(allrows, top=(60 if a.class_mode else 25), anon=ANON)
+            fb = focus_block(allrows, top=(60 if a.class_mode else 25),
+                             anon=ANON if a.anonymize else None)
             if fb:
                 out.append(fb)
                 if a.class_mode:
@@ -1159,7 +1347,8 @@ def _run_report_with_idx(a: argparse.Namespace, idx: sqlite3.Connection, msg_tab
                 txt = render_markdown(rep)
                 extra = clusters
             else:
-                txt, _ = block(code, disp_name, rows, a.max_msgs, a.show_media, prev, a.brief, anon=ANON.get(code))
+                txt, _ = block(code, disp_name, rows, a.max_msgs, a.show_media, prev, a.brief,
+                               anon=ANON.get(code) if a.anonymize else None)
                 extra = None
             g_meta = {
                 'code': code_label(code) if a.anonymize else code,
